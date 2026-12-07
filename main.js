@@ -2218,6 +2218,11 @@ const INVISIBLES = /[​⁠﻿]/g;
 const textOf = (cell) => (cell.textContent || "").replace(INVISIBLES, "").trim();
 // Ligne d'en-tête : celle du thead, sinon la première ligne qui a des cases (Sheets Extended 1.x met des lignes vides en tête)
 const enteteDe = (table) => table.querySelector("thead tr") || [...table.rows].find((r) => r.cells.length) || null;
+// Lignes du corps : toutes les lignes hors en-tête, qu'elles soient dans un tbody ou non (Sheets Extended 2.x)
+const corpsDe = (table) => {
+  const head = enteteDe(table);
+  return [...table.rows].filter((r) => r !== head && !(r.parentElement && r.parentElement.tagName === "THEAD"));
+};
 
 function isExamTable(table) {
   const head = enteteDe(table);
@@ -2226,7 +2231,7 @@ function isExamTable(table) {
 
 // Catégorie de chaque ligne : premier émoji trouvé dans ses cases, sinon celle de la ligne précédente (cases fusionnées).
 function categorize(table) {
-  const rows = [...table.querySelectorAll("tbody tr")];
+  const rows = corpsDe(table);
   let current = "";
   return rows.map((tr) => {
     // Ligne avec son propre bouton émoji : elle prend la catégorie du bouton. Bouton vide sur une ligne entièrement vide :
@@ -2257,7 +2262,7 @@ function markLabelCells(table) {
   headCells.forEach((c, i) => c.classList.toggle("exam-filtre-fixe", i <= examIdx));
   headCells.forEach((c, i) => c.classList.toggle("exam-filtre-label", i === examIdx));
   const full = headCells.length;
-  for (const tr of table.querySelectorAll("tbody tr")) {
+  for (const tr of corpsDe(table)) {
     const cells = [...tr.children];
     const missing = full - cells.reduce((n, c) => n + (Number(c.getAttribute("colspan")) || 1), 0);
     const idx = examIdx - Math.max(0, missing);
@@ -2663,7 +2668,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
       table.classList.remove("tableau-long"); // marqué « long » quand ses cases étaient encore vides (Sheets Extended 1.x)
       this.positionJours(table, path);
       // Un bouton par ligne, même encore vide : la date est relue au clic (lignes et colonnes ajoutées au fur et à mesure)
-      for (const tr of table.querySelectorAll("tbody tr")) {
+      for (const tr of corpsDe(table)) {
         const cell = tr.children[0];
         if (!cell) continue;
         // Date et rang relus au clic ; deux lignes du même jour : chacune copie la sienne (pas toujours la première)
@@ -2978,7 +2983,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
   }
 };
 
-module.exports._test = { jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };
+module.exports._test = { categorize, corpsDe, jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };
 
   return module.exports;
 })();
@@ -3727,7 +3732,7 @@ module.exports = class CouleursPlugin extends Plugin {
     const sexe = this.sexeDe(path);
     const full = hc.reduce((s, c) => s + (c.colSpan || 1), 0);
     let cat = ""; // catégorie de la ligne : premier émoji trouvé, sinon celle du dessus (cases fusionnées)
-    for (const tr of table.querySelectorAll("tbody tr")) {
+    for (const tr of [...table.rows].filter((r) => r !== head && !(r.parentElement && r.parentElement.tagName === "THEAD"))) {
       const cells = [...tr.cells];
       // Lignes dont la 1re case est fusionnée avec celle du dessus : il leur manque des cases à gauche
       const manque = full - cells.reduce((s, c) => s + (c.colSpan || 1), 0);
@@ -3798,9 +3803,39 @@ function construireRegex(terme) {
   return new RegExp("(?<![\\p{L}\\d])" + motif + "(?![\\p{L}\\d])", "gu");
 }
 
+// Morceaux d'un terme qui n'apparaît pas en entier (titres de sections séparés par leur contenu, en-tête de première
+// page sans « - NOM ») : chaque plus longue suite de mots du terme présente dans le texte est effacée, en plusieurs passes.
+// Un morceau commence par une majuscule (début d'un titre) et compte au moins 3 mots, pour ne pas effacer
+// « Patient », « Mot du » ou « de la » dans le texte.
+function morceaux(texte, terme, compter) {
+  const blocs = terme.trim().split(/\s*\bX+\b\s*/).map((b) => b.replace(/^[\s,:-]+|[\s,:-]+$/g, "")).filter(Boolean);
+  const min = 3;
+  for (const bloc of blocs) {
+    const mots = bloc.split(/\s+/);
+    for (let passe = 0, change = true; passe < 5 && change; passe++) {
+      change = false;
+      for (let i = 0; i + min <= mots.length; ) {
+        let pris = 0;
+        for (let j = mots.length; j >= i + min && /^\p{Lu}/u.test(mots[i]); j--) {
+          const re = construireRegex(mots.slice(i, j).join(" "));
+          if (re.test(texte)) {
+            texte = texte.replace(construireRegex(mots.slice(i, j).join(" ")), () => { compter(); return " "; });
+            pris = j - i;
+            change = true;
+            break;
+          }
+        }
+        i += pris || 1;
+      }
+    }
+  }
+  return texte;
+}
+
 function effacer(texte, termes) {
   let total = 0;
   for (const t of termes) texte = texte.replace(construireRegex(t), () => { total++; return " "; });
+  for (const t of termes) texte = morceaux(texte, t, () => total++);
   if (total) texte = texte.replace(/[ \t]{2,}/g, " ").replace(/^[ \t]+|[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n");
   return { texte, total };
 }
@@ -3960,6 +3995,16 @@ module.exports = class OutilsHospitPlugin extends Plugin {
           "  Sheets : " + ([t.id, t.dataset.sheetsProcessed && "traité"].filter(Boolean).join(", ") || "rien") +
             " ; filtre : " + (t.dataset.examFiltreFait ? "posé" : "absent") + (t.dataset.examFiltreMesure ? ", mesuré" : "") +
             " ; barre : " + (barre ? barre.querySelectorAll(".exam-filtre-bouton").length + " bouton(s) de catégorie" : "absente")
+        );
+        // Où sont les lignes et quelles catégories le filtre y trouve
+        const t2 = MODULES.filtres && MODULES.filtres._test;
+        const corps = t2 ? t2.corpsDe(t) : [];
+        const cats = t2 ? [...new Set(t2.categorize(t).map((r) => r.cat).filter(Boolean))] : [];
+        const l1 = corps[0];
+        lignes.push(
+          "  Lignes du corps : " + corps.length + " (dans tbody : " + t.querySelectorAll("tbody tr").length + ")" +
+            " ; catégories trouvées : " + (cats.join(" ") || "aucune") +
+            " ; 1re ligne : " + (l1 ? l1.cells.length + " case(s), boutons " + l1.querySelectorAll("button").length + ", texte « " + [...l1.cells].slice(0, 2).map(propre).join(" | ").slice(0, 30) + " »" : "aucune")
         );
       });
     }

@@ -232,7 +232,7 @@ module.exports = class CouleursPlugin extends Plugin {
     const sexe = this.sexeDe(path);
     const full = hc.reduce((s, c) => s + (c.colSpan || 1), 0);
     let cat = ""; // catégorie de la ligne : premier émoji trouvé, sinon celle du dessus (cases fusionnées)
-    for (const tr of table.querySelectorAll("tbody tr")) {
+    for (const tr of [...table.rows].filter((r) => r !== head && !(r.parentElement && r.parentElement.tagName === "THEAD"))) {
       const cells = [...tr.cells];
       // Lignes dont la 1re case est fusionnée avec celle du dessus : il leur manque des cases à gauche
       const manque = full - cells.reduce((s, c) => s + (c.colSpan || 1), 0);

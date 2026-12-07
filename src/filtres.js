@@ -13,6 +13,11 @@ const INVISIBLES = /[​⁠﻿]/g;
 const textOf = (cell) => (cell.textContent || "").replace(INVISIBLES, "").trim();
 // Ligne d'en-tête : celle du thead, sinon la première ligne qui a des cases (Sheets Extended 1.x met des lignes vides en tête)
 const enteteDe = (table) => table.querySelector("thead tr") || [...table.rows].find((r) => r.cells.length) || null;
+// Lignes du corps : toutes les lignes hors en-tête, qu'elles soient dans un tbody ou non (Sheets Extended 2.x)
+const corpsDe = (table) => {
+  const head = enteteDe(table);
+  return [...table.rows].filter((r) => r !== head && !(r.parentElement && r.parentElement.tagName === "THEAD"));
+};
 
 function isExamTable(table) {
   const head = enteteDe(table);
@@ -21,7 +26,7 @@ function isExamTable(table) {
 
 // Catégorie de chaque ligne : premier émoji trouvé dans ses cases, sinon celle de la ligne précédente (cases fusionnées).
 function categorize(table) {
-  const rows = [...table.querySelectorAll("tbody tr")];
+  const rows = corpsDe(table);
   let current = "";
   return rows.map((tr) => {
     // Ligne avec son propre bouton émoji : elle prend la catégorie du bouton. Bouton vide sur une ligne entièrement vide :
@@ -52,7 +57,7 @@ function markLabelCells(table) {
   headCells.forEach((c, i) => c.classList.toggle("exam-filtre-fixe", i <= examIdx));
   headCells.forEach((c, i) => c.classList.toggle("exam-filtre-label", i === examIdx));
   const full = headCells.length;
-  for (const tr of table.querySelectorAll("tbody tr")) {
+  for (const tr of corpsDe(table)) {
     const cells = [...tr.children];
     const missing = full - cells.reduce((n, c) => n + (Number(c.getAttribute("colspan")) || 1), 0);
     const idx = examIdx - Math.max(0, missing);
@@ -458,7 +463,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
       table.classList.remove("tableau-long"); // marqué « long » quand ses cases étaient encore vides (Sheets Extended 1.x)
       this.positionJours(table, path);
       // Un bouton par ligne, même encore vide : la date est relue au clic (lignes et colonnes ajoutées au fur et à mesure)
-      for (const tr of table.querySelectorAll("tbody tr")) {
+      for (const tr of corpsDe(table)) {
         const cell = tr.children[0];
         if (!cell) continue;
         // Date et rang relus au clic ; deux lignes du même jour : chacune copie la sienne (pas toujours la première)
@@ -773,4 +778,4 @@ module.exports = class ExamFiltresPlugin extends Plugin {
   }
 };
 
-module.exports._test = { jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };
+module.exports._test = { categorize, corpsDe, jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };

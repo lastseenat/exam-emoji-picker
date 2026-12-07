@@ -30,9 +30,39 @@ function construireRegex(terme) {
   return new RegExp("(?<![\\p{L}\\d])" + motif + "(?![\\p{L}\\d])", "gu");
 }
 
+// Morceaux d'un terme qui n'apparaît pas en entier (titres de sections séparés par leur contenu, en-tête de première
+// page sans « - NOM ») : chaque plus longue suite de mots du terme présente dans le texte est effacée, en plusieurs passes.
+// Un morceau commence par une majuscule (début d'un titre) et compte au moins 3 mots, pour ne pas effacer
+// « Patient », « Mot du » ou « de la » dans le texte.
+function morceaux(texte, terme, compter) {
+  const blocs = terme.trim().split(/\s*\bX+\b\s*/).map((b) => b.replace(/^[\s,:-]+|[\s,:-]+$/g, "")).filter(Boolean);
+  const min = 3;
+  for (const bloc of blocs) {
+    const mots = bloc.split(/\s+/);
+    for (let passe = 0, change = true; passe < 5 && change; passe++) {
+      change = false;
+      for (let i = 0; i + min <= mots.length; ) {
+        let pris = 0;
+        for (let j = mots.length; j >= i + min && /^\p{Lu}/u.test(mots[i]); j--) {
+          const re = construireRegex(mots.slice(i, j).join(" "));
+          if (re.test(texte)) {
+            texte = texte.replace(construireRegex(mots.slice(i, j).join(" ")), () => { compter(); return " "; });
+            pris = j - i;
+            change = true;
+            break;
+          }
+        }
+        i += pris || 1;
+      }
+    }
+  }
+  return texte;
+}
+
 function effacer(texte, termes) {
   let total = 0;
   for (const t of termes) texte = texte.replace(construireRegex(t), () => { total++; return " "; });
+  for (const t of termes) texte = morceaux(texte, t, () => total++);
   if (total) texte = texte.replace(/[ \t]{2,}/g, " ").replace(/^[ \t]+|[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n");
   return { texte, total };
 }

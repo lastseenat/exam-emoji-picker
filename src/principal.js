@@ -93,6 +93,16 @@ module.exports = class OutilsHospitPlugin extends Plugin {
             " ; filtre : " + (t.dataset.examFiltreFait ? "posé" : "absent") + (t.dataset.examFiltreMesure ? ", mesuré" : "") +
             " ; barre : " + (barre ? barre.querySelectorAll(".exam-filtre-bouton").length + " bouton(s) de catégorie" : "absente")
         );
+        // Où sont les lignes et quelles catégories le filtre y trouve
+        const t2 = MODULES.filtres && MODULES.filtres._test;
+        const corps = t2 ? t2.corpsDe(t) : [];
+        const cats = t2 ? [...new Set(t2.categorize(t).map((r) => r.cat).filter(Boolean))] : [];
+        const l1 = corps[0];
+        lignes.push(
+          "  Lignes du corps : " + corps.length + " (dans tbody : " + t.querySelectorAll("tbody tr").length + ")" +
+            " ; catégories trouvées : " + (cats.join(" ") || "aucune") +
+            " ; 1re ligne : " + (l1 ? l1.cells.length + " case(s), boutons " + l1.querySelectorAll("button").length + ", texte « " + [...l1.cells].slice(0, 2).map(propre).join(" | ").slice(0, 30) + " »" : "aucune")
+        );
       });
     }
     const texte = lignes.join("\n");
