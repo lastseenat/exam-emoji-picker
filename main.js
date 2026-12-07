@@ -3781,12 +3781,100 @@ module.exports._test = { positif, lireNormes, bornes, niveau, sexeDeLaNote, cle,
   return module.exports;
 })();
 
+// ===== Émoji devant le titre des CR, d'après la note Émojis des CR (src/cremojis.js) =====
+const module_cremojis = (function () {
+  const module = { exports: {} };
+const { Plugin, TFile } = require("obsidian");
+
+// Émoji ajouté devant le titre d'un CR (« > [!NOTE]- Scanner crâne 3/12 » → « > [!NOTE]- 📡 Scanner crâne 3/12 »)
+// d'après la note « Émojis des CR » (tableau « Mots | Émoji »), dès qu'on arrête de taper.
+
+const NOM = "Émojis des CR";
+const TITRE = /^(>\s*\[![^\]]+\][+-]?[ \t]+)(\S.*)$/;
+const EMOJI = /^\p{Extended_Pictographic}/u;
+const ATTENTE = 1000; // ms sans frappe avant d'ajouter l'émoji
+
+const sansAccent = (s) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+const echapper = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// Règles du tableau : [regex des mots, émoji], dans l'ordre de la note
+function lireRegles(texte) {
+  const regles = [];
+  for (const ligne of texte.split("\n")) {
+    if (!/^\s*\|/.test(ligne) || /^\s*\|[\s|:-]+\|\s*$/.test(ligne)) continue;
+    const c = ligne.trim().replace(/^\||\|$/g, "").split("|").map((x) => x.trim());
+    if (c.length < 2 || !c[1] || sansAccent(c[0]) === "mots") continue;
+    // Mot en majuscules (ASP, RP, IDE) : mot entier ; sinon début d'un mot (« kine » trouve « Kinésithérapie »)
+    const mots = c[0].split("/").map((m) => m.trim()).filter(Boolean).map((m) => {
+      const entier = /\p{Lu}/u.test(m) && m === m.toUpperCase();
+      return echapper(sansAccent(m)).replace(/\s+/g, "\\s+") + (entier ? "(?![\\p{L}\\d])" : "");
+    });
+    if (!mots.length) continue;
+    // Précédé d'un début de titre ou d'un caractère qui n'est ni lettre ni chiffre
+    const re = new RegExp("(?:^|[^\\p{L}\\d])(?:" + mots.join("|") + ")", "u");
+    regles.push([re, c[1]]);
+  }
+  return regles;
+}
+
+function emojiPour(titre, regles) {
+  const t = sansAccent(titre);
+  for (const [re, emo] of regles) if (re.test(t)) return emo;
+  return "";
+}
+
+module.exports = class CrEmojisPlugin extends Plugin {
+  onload() {
+    this.regles = null;
+    this.minuteur = null;
+    this.registerEvent(this.app.vault.on("modify", (f) => { if (f instanceof TFile && f.basename === NOM) this.regles = null; }));
+    this.registerEvent(this.app.workspace.on("editor-change", (editor) => {
+      clearTimeout(this.minuteur);
+      this.minuteur = setTimeout(() => this.completer(editor).catch((e) => console.error("Outils hospit, émojis des CR", e)), ATTENTE);
+    }));
+  }
+
+  onunload() {
+    clearTimeout(this.minuteur);
+  }
+
+  async chargerRegles() {
+    if (this.regles) return this.regles;
+    const notes = this.app.vault.getMarkdownFiles().filter((n) => n.basename === NOM);
+    const f = notes.find((n) => n.path.startsWith("Générateur/")) || notes[0];
+    this.regles = f ? lireRegles(await this.app.vault.cachedRead(f)) : [];
+    return this.regles;
+  }
+
+  async completer(editor) {
+    const n = editor.lineCount();
+    // Rien à faire sans titre de callout : on évite de lire la note des règles à chaque frappe
+    const lignes = [];
+    for (let i = 0; i < n; i++) {
+      const m = editor.getLine(i).match(TITRE);
+      if (m && !EMOJI.test(m[2])) lignes.push([i, m]);
+    }
+    if (!lignes.length) return;
+    const regles = await this.chargerRegles();
+    for (const [i, m] of lignes) {
+      if (editor.getLine(i) !== m[0]) continue; // ligne modifiée entretemps
+      const emo = emojiPour(m[2], regles);
+      if (emo) editor.replaceRange(emo + " ", { line: i, ch: m[1].length });
+    }
+  }
+};
+
+module.exports._test = { lireRegles, emojiPour };
+
+  return module.exports;
+})();
+
 // ===== Bouton Effacer : retire de la note les termes de la note SCRIPT (src/effaceur.js) =====
 const module_effaceur = (function () {
   const module = { exports: {} };
 const { MarkdownView, Notice, Plugin } = require("obsidian");
 
-// Efface de la note les termes listés dans la note SCRIPT (à la racine du coffre), relue à chaque usage.
+// Efface de la note les termes listés dans la note SCRIPT (où qu'elle soit dans le coffre, Générateur d'abord), relue à chaque usage.
 // Chaque passage "entre guillemets" de SCRIPT est un terme, effacé là où il se trouve dans la ligne
 // (les courriers collés tiennent souvent sur une seule ligne de plusieurs milliers de caractères) :
 // - X = un nombre (numéro de page « 1 / 3 »)
@@ -3795,7 +3883,7 @@ const { MarkdownView, Notice, Plugin } = require("obsidian");
 // - un espace = un ou plusieurs espaces ou sauts de ligne, avec un deux-points permis avant (« Patient: »)
 
 const CLS = "outils-effaceur";
-const SOURCE = "SCRIPT.md";
+const SOURCE = "SCRIPT";
 
 const MAJ = "A-ZÀ-ÖØ-Þ";
 const NOM = `[${MAJ}][${MAJ}'’-]+(?:\\s+[${MAJ}][${MAJ}'’-]+)*,?\\s+[${MAJ}][a-zß-öø-ÿ'’]+(?:-[${MAJ}][a-zß-öø-ÿ'’]+)?`;
@@ -3882,14 +3970,15 @@ module.exports = class EffaceurPlugin extends Plugin {
   }
 
   async termes() {
-    const f = this.app.vault.getAbstractFileByPath(SOURCE);
+    const notes = this.app.vault.getMarkdownFiles().filter((n) => n.basename === SOURCE);
+    const f = notes.find((n) => n.path.startsWith("Générateur/")) || notes[0];
     if (!f) return null;
     return [...(await this.app.vault.read(f)).matchAll(/"([^"]+)"/g)].map((m) => m[1]);
   }
 
   async effacerNote(view) {
     const termes = await this.termes();
-    if (!termes) { new Notice("Note SCRIPT introuvable à la racine du coffre"); return; }
+    if (!termes) { new Notice("Note SCRIPT introuvable dans le coffre"); return; }
     let total = 0;
     // Sélection en mode édition : seulement la sélection
     if (view.getMode() === "source" && view.editor.somethingSelected()) {
@@ -3912,7 +4001,7 @@ module.exports = class EffaceurPlugin extends Plugin {
 })();
 
 // ===== Plugin principal (src/principal.js) =====
-const MODULES = { copier: module_copier, examens: module_examens, tableaux: module_tableaux, filtres: module_filtres, replier: module_replier, pastilles: module_pastilles, couleurs: module_couleurs, effaceur: module_effaceur };
+const MODULES = { copier: module_copier, examens: module_examens, tableaux: module_tableaux, filtres: module_filtres, replier: module_replier, pastilles: module_pastilles, couleurs: module_couleurs, cremojis: module_cremojis, effaceur: module_effaceur };
 
 const { Modal, Notice, Plugin, apiVersion } = require("obsidian");
 
