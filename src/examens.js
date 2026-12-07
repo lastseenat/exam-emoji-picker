@@ -48,6 +48,14 @@ const labelOfEmoji = (emoji) => {
   const found = EXAM_EMOJIS.find(([e]) => stripVariation(e) === stripVariation(emoji));
   return found ? found[1] : null;
 };
+// Émoji du bouton : au travail (Sheets Extended 2.x, aperçu en direct), l'émoji est affiché en image (alt = l'émoji),
+// absente de textContent : le + proposait alors tous les examens et ne retrouvait pas la ligne
+const emojiOf = (el) => {
+  if (!el) return "";
+  let t = "";
+  for (const n of el.childNodes) t += n.nodeType === 3 ? n.textContent : n.tagName === "IMG" ? n.alt || "" : emojiOf(n);
+  return t;
+};
 const normalize = (s) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
 class ExamEmojiModal extends Modal {
@@ -305,7 +313,7 @@ module.exports = class ExamEmojiPickerPlugin extends Plugin {
 
   onAddClick(add) {
     const picker = add.previousElementSibling;
-    const emoji = picker ? picker.textContent : "";
+    const emoji = emojiOf(picker);
     const label = labelOfEmoji(emoji);
     const target = this.locateRow(add, picker);
     if (!target) {
@@ -326,7 +334,7 @@ module.exports = class ExamEmojiPickerPlugin extends Plugin {
     const isExamRow = (n) => {
       if (n < 0 || n >= lines.length) return false;
       const found = lines[n].match(EXAM_BUTTON_PATTERN);
-      return !!found && stripVariation(found[1]) === stripVariation(picker ? picker.textContent : "");
+      return !!found && stripVariation(found[1]) === stripVariation(emojiOf(picker));
     };
 
     // Aperçu en direct : position du tableau dans l'éditeur, puis numéro de la ligne dans le tableau
@@ -357,15 +365,22 @@ module.exports = class ExamEmojiPickerPlugin extends Plugin {
     const scope = add.closest(".markdown-reading-view, .markdown-preview-view, .markdown-source-view") || view.containerEl;
     const shown = Array.from(scope.querySelectorAll("button.exam-emoji-inline-picker[data-exam-emoji-picker]"));
     const index = shown.indexOf(picker);
-    if (index < 0) return null;
-    let count = -1;
-    for (let n = 0; n < lines.length; n++) {
-      const found = lines[n].match(EXAM_BUTTON_PATTERN_GLOBAL);
-      if (!found) continue;
-      if (count + found.length >= index) return { view, line: n, live: false };
-      count += found.length;
+    if (index >= 0) {
+      let count = -1;
+      for (let n = 0; n < lines.length; n++) {
+        const found = lines[n].match(EXAM_BUTTON_PATTERN_GLOBAL);
+        if (!found) continue;
+        if (count + found.length >= index) {
+          // Seulement si la ligne porte le même émoji : sinon l'examen partait dans une autre catégorie
+          if (isExamRow(n)) return { view, line: n, live: false };
+          break;
+        }
+        count += found.length;
+      }
     }
-    return null;
+    // En dernier recours : la seule ligne de la note qui porte cet émoji
+    const memes = lines.map((l, n) => n).filter(isExamRow);
+    return memes.length === 1 ? { view, line: memes[0], live: false } : null;
   }
 
   async insertExam(target, name) {
@@ -530,4 +545,4 @@ function replaceExamButtonAt(source, targetIndex, emoji) {
   return replaced ? updated : source;
 }
 
-module.exports._internals = { addExamToTable, labelOfEmoji };
+module.exports._internals = { addExamToTable, labelOfEmoji, emojiOf };
