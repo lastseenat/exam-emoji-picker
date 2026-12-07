@@ -101,7 +101,11 @@ module.exports = class OutilsHospitPlugin extends Plugin {
         lignes.push(
           "  Lignes du corps : " + corps.length + " (dans tbody : " + t.querySelectorAll("tbody tr").length + ")" +
             " ; catégories trouvées : " + (cats.join(" ") || "aucune") +
-            " ; 1re ligne : " + (l1 ? l1.cells.length + " case(s), boutons " + l1.querySelectorAll("button").length + ", texte « " + [...l1.cells].slice(0, 2).map(propre).join(" | ").slice(0, 30) + " »" : "aucune")
+            " ; 1re ligne : " + (l1 ? l1.cells.length + " case(s), boutons " + l1.querySelectorAll("button").length + ", texte « " + [...l1.cells].slice(0, 2).map((c) => (t2 && t2.texteDe ? t2.texteDe(c) : c.textContent).trim()).join(" | ").slice(0, 30) + " »" : "aucune")
+        );
+        // Forme du nom de l'examen dans la 1re ligne (balises seulement, sans le texte), pour voir comment l'émoji est affiché
+        if (l1 && l1.cells[1]) lignes.push(
+          "  Case Examen : " + l1.cells[1].innerHTML.replace(/>[^<]{4,}</g, ">…<").replace(/\s(class|src)="[^"]{40,}"/g, ' $1="…"').slice(0, 300)
         );
       });
     }

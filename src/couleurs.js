@@ -239,7 +239,9 @@ module.exports = class CouleursPlugin extends Plugin {
       const i = ex - Math.max(0, manque);
       // Émoji cherché dans le bouton et le nom seulement, pas dans les valeurs (🕐 en attente)
       for (const c of cells.slice(0, i + 1)) {
-        const e = (c.textContent || "").match(/\p{Extended_Pictographic}/u);
+        // Émojis affichés en images (alt) en mode modification avec Sheets Extended 2.x
+        const alts = [...c.querySelectorAll("img[alt]")].map((im) => im.alt).join("");
+        const e = (alts + (c.textContent || "")).match(/\p{Extended_Pictographic}/u);
         if (e) {
           cat = e[0];
           break;

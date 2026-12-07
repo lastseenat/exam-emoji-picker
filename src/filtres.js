@@ -10,7 +10,18 @@ const MESURE = "examFiltreMesure"; // hauteur et décalage mesurés sur le table
 
 // Caractères invisibles laissés dans les cases : Sheets Extended 1.x met « ​ » dans chaque case vide
 const INVISIBLES = /[​⁠﻿]/g;
-const textOf = (cell) => (cell.textContent || "").replace(INVISIBLES, "").trim();
+// Texte d'un élément, émojis compris : Obsidian 1.15 avec Sheets Extended 2.x affiche en mode modification les émojis
+// comme des images (alt = l'émoji), absentes de textContent
+const texteDe = (el) => {
+  if (!el) return "";
+  if (el.nodeType === 3) return el.data;
+  if (el.nodeType !== 1) return "";
+  if (el.tagName === "IMG") return el.getAttribute("alt") || "";
+  let t = "";
+  for (const n of el.childNodes) t += texteDe(n);
+  return t;
+};
+const textOf = (cell) => texteDe(cell).replace(INVISIBLES, "").trim();
 // Ligne d'en-tête : celle du thead, sinon la première ligne qui a des cases (Sheets Extended 1.x met des lignes vides en tête)
 const enteteDe = (table) => table.querySelector("thead tr") || [...table.rows].find((r) => r.cells.length) || null;
 // Lignes du corps : toutes les lignes hors en-tête, qu'elles soient dans un tbody ou non (Sheets Extended 2.x)
@@ -34,7 +45,7 @@ function categorize(table) {
     // bouton vide sur une ligne remplie (« Hémocultures ») : elle garde la catégorie du dessus
     const own = tr.querySelector("button.exam-emoji-inline-picker");
     if (own) {
-      const emo = ((own.textContent || "").match(EMOJI) || [, ""])[1].replace(/️/g, "");
+      const emo = (texteDe(own).match(EMOJI) || [, ""])[1].replace(/️/g, "");
       const vide = [...tr.children].every((c) => c.contains(own) || !textOf(c));
       if (emo || vide) current = emo;
     }
@@ -778,4 +789,4 @@ module.exports = class ExamFiltresPlugin extends Plugin {
   }
 };
 
-module.exports._test = { categorize, corpsDe, jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };
+module.exports._test = { categorize, corpsDe, texteDe, jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };

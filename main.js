@@ -2215,7 +2215,18 @@ const MESURE = "examFiltreMesure"; // hauteur et décalage mesurés sur le table
 
 // Caractères invisibles laissés dans les cases : Sheets Extended 1.x met « ​ » dans chaque case vide
 const INVISIBLES = /[​⁠﻿]/g;
-const textOf = (cell) => (cell.textContent || "").replace(INVISIBLES, "").trim();
+// Texte d'un élément, émojis compris : Obsidian 1.15 avec Sheets Extended 2.x affiche en mode modification les émojis
+// comme des images (alt = l'émoji), absentes de textContent
+const texteDe = (el) => {
+  if (!el) return "";
+  if (el.nodeType === 3) return el.data;
+  if (el.nodeType !== 1) return "";
+  if (el.tagName === "IMG") return el.getAttribute("alt") || "";
+  let t = "";
+  for (const n of el.childNodes) t += texteDe(n);
+  return t;
+};
+const textOf = (cell) => texteDe(cell).replace(INVISIBLES, "").trim();
 // Ligne d'en-tête : celle du thead, sinon la première ligne qui a des cases (Sheets Extended 1.x met des lignes vides en tête)
 const enteteDe = (table) => table.querySelector("thead tr") || [...table.rows].find((r) => r.cells.length) || null;
 // Lignes du corps : toutes les lignes hors en-tête, qu'elles soient dans un tbody ou non (Sheets Extended 2.x)
@@ -2239,7 +2250,7 @@ function categorize(table) {
     // bouton vide sur une ligne remplie (« Hémocultures ») : elle garde la catégorie du dessus
     const own = tr.querySelector("button.exam-emoji-inline-picker");
     if (own) {
-      const emo = ((own.textContent || "").match(EMOJI) || [, ""])[1].replace(/️/g, "");
+      const emo = (texteDe(own).match(EMOJI) || [, ""])[1].replace(/️/g, "");
       const vide = [...tr.children].every((c) => c.contains(own) || !textOf(c));
       if (emo || vide) current = emo;
     }
@@ -2983,7 +2994,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
   }
 };
 
-module.exports._test = { categorize, corpsDe, jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };
+module.exports._test = { categorize, corpsDe, texteDe, jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };
 
   return module.exports;
 })();
@@ -3739,7 +3750,9 @@ module.exports = class CouleursPlugin extends Plugin {
       const i = ex - Math.max(0, manque);
       // Émoji cherché dans le bouton et le nom seulement, pas dans les valeurs (🕐 en attente)
       for (const c of cells.slice(0, i + 1)) {
-        const e = (c.textContent || "").match(/\p{Extended_Pictographic}/u);
+        // Émojis affichés en images (alt) en mode modification avec Sheets Extended 2.x
+        const alts = [...c.querySelectorAll("img[alt]")].map((im) => im.alt).join("");
+        const e = (alts + (c.textContent || "")).match(/\p{Extended_Pictographic}/u);
         if (e) {
           cat = e[0];
           break;
@@ -4004,7 +4017,11 @@ module.exports = class OutilsHospitPlugin extends Plugin {
         lignes.push(
           "  Lignes du corps : " + corps.length + " (dans tbody : " + t.querySelectorAll("tbody tr").length + ")" +
             " ; catégories trouvées : " + (cats.join(" ") || "aucune") +
-            " ; 1re ligne : " + (l1 ? l1.cells.length + " case(s), boutons " + l1.querySelectorAll("button").length + ", texte « " + [...l1.cells].slice(0, 2).map(propre).join(" | ").slice(0, 30) + " »" : "aucune")
+            " ; 1re ligne : " + (l1 ? l1.cells.length + " case(s), boutons " + l1.querySelectorAll("button").length + ", texte « " + [...l1.cells].slice(0, 2).map((c) => (t2 && t2.texteDe ? t2.texteDe(c) : c.textContent).trim()).join(" | ").slice(0, 30) + " »" : "aucune")
+        );
+        // Forme du nom de l'examen dans la 1re ligne (balises seulement, sans le texte), pour voir comment l'émoji est affiché
+        if (l1 && l1.cells[1]) lignes.push(
+          "  Case Examen : " + l1.cells[1].innerHTML.replace(/>[^<]{4,}</g, ">…<").replace(/\s(class|src)="[^"]{40,}"/g, ' $1="…"').slice(0, 300)
         );
       });
     }
