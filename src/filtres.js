@@ -8,10 +8,14 @@ const EMOJI = /^\s*(\p{Extended_Pictographic}️?)/u;
 const DONE = "examFiltreFait";
 const MESURE = "examFiltreMesure"; // hauteur et décalage mesurés sur le tableau affiché
 
-const textOf = (cell) => (cell.textContent || "").trim();
+// Caractères invisibles laissés dans les cases : Sheets Extended 1.x met « ​ » dans chaque case vide
+const INVISIBLES = /[​⁠﻿]/g;
+const textOf = (cell) => (cell.textContent || "").replace(INVISIBLES, "").trim();
+// Ligne d'en-tête : celle du thead, sinon la première ligne qui a des cases (Sheets Extended 1.x met des lignes vides en tête)
+const enteteDe = (table) => table.querySelector("thead tr") || [...table.rows].find((r) => r.cells.length) || null;
 
 function isExamTable(table) {
-  const head = table.querySelector("thead tr") || table.querySelector("tr");
+  const head = enteteDe(table);
   return !!head && [...head.children].some((c) => textOf(c) === "Examen");
 }
 
@@ -42,7 +46,7 @@ function categorize(table) {
 
 // Marque la case Examen de chaque ligne (et la case émoji fusionnée) pour qu'elles restent collées à gauche.
 function markLabelCells(table) {
-  const head = table.querySelector("thead tr") || table.querySelector("tr");
+  const head = enteteDe(table);
   const headCells = [...head.children];
   const examIdx = headCells.findIndex((c) => textOf(c) === "Examen");
   headCells.forEach((c, i) => c.classList.toggle("exam-filtre-fixe", i <= examIdx));
@@ -72,6 +76,7 @@ const mdCells = (l) => l.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map((
 const isMdSep = (l) => /^\s*\|[\s|:-]+\|\s*$/.test(l);
 const plain = (s, br = " ") =>
   (s || "")
+    .replace(INVISIBLES, "")
     .replace(/<br\s*\/?>/gi, br)
     .replace(/~~[\s\S]*?~~/g, "")
     .replace(/==|\*\*|__/g, "")
@@ -329,6 +334,7 @@ function copyButton(cell, build, app, path) {
 
 module.exports = class ExamFiltresPlugin extends Plugin {
   onload() {
+    this.decharge = false; // passe à true au déchargement : les observateurs de tableaux s'arrêtent
     this.choix = new Map(); // chemin de la note -> catégorie choisie ("" = tout)
     // Tableau des jours : position de défilement par note, gardée pendant que la note est ouverte
     // (le tableau redessiné au clic dans une case ne repart pas en bas) ; oubliée à la réouverture : retour en bas
@@ -397,6 +403,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
   }
 
   onunload() {
+    this.decharge = true;
     document.querySelectorAll(".exam-filtre-barre, .tableau-copier").forEach((b) => b.remove());
     document.querySelectorAll("table.tableau-jours").forEach((t) => t.classList.remove("tableau-jours"));
     document.querySelectorAll("table.exam-filtrable").forEach((t) => {
@@ -443,11 +450,12 @@ module.exports = class ExamFiltresPlugin extends Plugin {
   }
 
   addCopyButtons(table, path) {
-    const head = table.querySelector("thead tr") || table.querySelector("tr");
+    const head = enteteDe(table);
     if (!head) return;
     const headCells = [...head.children];
     if (headCells.length && dateOf(headCells[0].textContent) === "Date") {
       table.classList.add("tableau-jours");
+      table.classList.remove("tableau-long"); // marqué « long » quand ses cases étaient encore vides (Sheets Extended 1.x)
       this.positionJours(table, path);
       // Un bouton par ligne, même encore vide : la date est relue au clic (lignes et colonnes ajoutées au fur et à mesure)
       for (const tr of table.querySelectorAll("tbody tr")) {
@@ -698,12 +706,15 @@ module.exports = class ExamFiltresPlugin extends Plugin {
     table.dataset[DONE] = "1";
     this.garderPosition(table, "examens|" + path, false);
     table.classList.add("exam-filtrable");
+    table.classList.remove("tableau-long"); // marqué « long » quand ses cases étaient encore vides (Sheets Extended 1.x)
 
     const bar = createDiv({ cls: "exam-filtre-barre" });
     table.parentElement.insertBefore(bar, table);
 
+    let signature = null; // catégories des lignes au dernier affichage des boutons
     const apply = () => {
       const rows = categorize(table);
+      signature = rows.map((r) => r.cat).join("|");
       const cats = [...new Set(rows.map((r) => r.cat).filter(Boolean))];
       let chosen = this.choix.get(path) || "";
       if (!cats.includes(chosen)) chosen = cats[0] || "";
@@ -733,6 +744,32 @@ module.exports = class ExamFiltresPlugin extends Plugin {
     apply();
     measure();
     if (!table.dataset[MESURE] && this.visibilite) this.visibilite.observe(table);
+    this.suivreContenu(table, () => {
+      if (categorize(table).map((r) => r.cat).join("|") === signature) return;
+      apply();
+      // Tableau caché : mesures refaites à sa prochaine apparition
+      if (!table.offsetParent || !table.getClientRects().length) {
+        delete table.dataset[MESURE];
+        if (this.visibilite) this.visibilite.observe(table);
+      }
+    });
+  }
+
+  // Cases remplies après coup : Sheets Extended 1.x (PC du travail) reconstruit les tableaux du mode lecture et remplit
+  // leurs cases en différé. Les boutons étaient calculés une fois, sur des cases encore vides : la barre restait vide
+  // et tout le tableau s'affichait. On refait les boutons dès que les catégories des lignes changent.
+  suivreContenu(table, maj) {
+    let prevu = false;
+    const obs = new MutationObserver(() => {
+      if (this.decharge) return void obs.disconnect();
+      if (prevu) return;
+      prevu = true;
+      requestAnimationFrame(() => {
+        prevu = false;
+        if (!this.decharge) maj();
+      });
+    });
+    obs.observe(table, { childList: true, subtree: true, characterData: true });
   }
 };
 

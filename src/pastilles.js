@@ -122,7 +122,13 @@ module.exports = class PastillesPlugin extends Plugin {
       }
       for (const tr of this.app.workspace.containerEl.querySelectorAll(".workspace-leaf-content[data-type='markdown'] table tbody tr")) {
         const c = tr.cells[0];
-        if (!c || !this.ligneTableauPossible(tr)) continue;
+        if (!c) continue;
+        if (!this.ligneTableauPossible(tr)) {
+          // Ligne devenue impossible (tableau reconnu comme tableau des examens une fois ses cases remplies) : pastille grise retirée
+          const f = c.querySelector(":scope > .pastille-fantome");
+          if (f) f.remove();
+          continue;
+        }
         if (c.querySelector(".pastille")) {
           const f = c.querySelector(":scope > .pastille-fantome");
           if (f) f.remove();
@@ -215,7 +221,7 @@ module.exports = class PastillesPlugin extends Plugin {
     if (tr.closest("thead") || tr.querySelector(".exam-emoji-inline-picker") || tr.closest("table.exam-filtrable")) return false;
     const c = tr.cells[0];
     if (!c || c.colSpan > 1) return false;
-    const txt = (c.textContent || "").trim();
+    const txt = (c.textContent || "").replace(/[​⁠﻿]/g, "").trim(); // « ​ » : case vide de Sheets Extended 1.x
     if (!txt || txt === "^" || txt === "<" || c.style.display === "none") return false;
     // Première colonne fusionnée sur plusieurs lignes (« ^ ») : les lignes couvertes n'ont pas leur propre première case
     const rows = tr.closest("table").rows;

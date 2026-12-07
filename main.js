@@ -2213,10 +2213,14 @@ const EMOJI = /^\s*(\p{Extended_Pictographic}️?)/u;
 const DONE = "examFiltreFait";
 const MESURE = "examFiltreMesure"; // hauteur et décalage mesurés sur le tableau affiché
 
-const textOf = (cell) => (cell.textContent || "").trim();
+// Caractères invisibles laissés dans les cases : Sheets Extended 1.x met « ​ » dans chaque case vide
+const INVISIBLES = /[​⁠﻿]/g;
+const textOf = (cell) => (cell.textContent || "").replace(INVISIBLES, "").trim();
+// Ligne d'en-tête : celle du thead, sinon la première ligne qui a des cases (Sheets Extended 1.x met des lignes vides en tête)
+const enteteDe = (table) => table.querySelector("thead tr") || [...table.rows].find((r) => r.cells.length) || null;
 
 function isExamTable(table) {
-  const head = table.querySelector("thead tr") || table.querySelector("tr");
+  const head = enteteDe(table);
   return !!head && [...head.children].some((c) => textOf(c) === "Examen");
 }
 
@@ -2247,7 +2251,7 @@ function categorize(table) {
 
 // Marque la case Examen de chaque ligne (et la case émoji fusionnée) pour qu'elles restent collées à gauche.
 function markLabelCells(table) {
-  const head = table.querySelector("thead tr") || table.querySelector("tr");
+  const head = enteteDe(table);
   const headCells = [...head.children];
   const examIdx = headCells.findIndex((c) => textOf(c) === "Examen");
   headCells.forEach((c, i) => c.classList.toggle("exam-filtre-fixe", i <= examIdx));
@@ -2277,6 +2281,7 @@ const mdCells = (l) => l.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map((
 const isMdSep = (l) => /^\s*\|[\s|:-]+\|\s*$/.test(l);
 const plain = (s, br = " ") =>
   (s || "")
+    .replace(INVISIBLES, "")
     .replace(/<br\s*\/?>/gi, br)
     .replace(/~~[\s\S]*?~~/g, "")
     .replace(/==|\*\*|__/g, "")
@@ -2534,6 +2539,7 @@ function copyButton(cell, build, app, path) {
 
 module.exports = class ExamFiltresPlugin extends Plugin {
   onload() {
+    this.decharge = false; // passe à true au déchargement : les observateurs de tableaux s'arrêtent
     this.choix = new Map(); // chemin de la note -> catégorie choisie ("" = tout)
     // Tableau des jours : position de défilement par note, gardée pendant que la note est ouverte
     // (le tableau redessiné au clic dans une case ne repart pas en bas) ; oubliée à la réouverture : retour en bas
@@ -2602,6 +2608,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
   }
 
   onunload() {
+    this.decharge = true;
     document.querySelectorAll(".exam-filtre-barre, .tableau-copier").forEach((b) => b.remove());
     document.querySelectorAll("table.tableau-jours").forEach((t) => t.classList.remove("tableau-jours"));
     document.querySelectorAll("table.exam-filtrable").forEach((t) => {
@@ -2648,11 +2655,12 @@ module.exports = class ExamFiltresPlugin extends Plugin {
   }
 
   addCopyButtons(table, path) {
-    const head = table.querySelector("thead tr") || table.querySelector("tr");
+    const head = enteteDe(table);
     if (!head) return;
     const headCells = [...head.children];
     if (headCells.length && dateOf(headCells[0].textContent) === "Date") {
       table.classList.add("tableau-jours");
+      table.classList.remove("tableau-long"); // marqué « long » quand ses cases étaient encore vides (Sheets Extended 1.x)
       this.positionJours(table, path);
       // Un bouton par ligne, même encore vide : la date est relue au clic (lignes et colonnes ajoutées au fur et à mesure)
       for (const tr of table.querySelectorAll("tbody tr")) {
@@ -2903,12 +2911,15 @@ module.exports = class ExamFiltresPlugin extends Plugin {
     table.dataset[DONE] = "1";
     this.garderPosition(table, "examens|" + path, false);
     table.classList.add("exam-filtrable");
+    table.classList.remove("tableau-long"); // marqué « long » quand ses cases étaient encore vides (Sheets Extended 1.x)
 
     const bar = createDiv({ cls: "exam-filtre-barre" });
     table.parentElement.insertBefore(bar, table);
 
+    let signature = null; // catégories des lignes au dernier affichage des boutons
     const apply = () => {
       const rows = categorize(table);
+      signature = rows.map((r) => r.cat).join("|");
       const cats = [...new Set(rows.map((r) => r.cat).filter(Boolean))];
       let chosen = this.choix.get(path) || "";
       if (!cats.includes(chosen)) chosen = cats[0] || "";
@@ -2938,6 +2949,32 @@ module.exports = class ExamFiltresPlugin extends Plugin {
     apply();
     measure();
     if (!table.dataset[MESURE] && this.visibilite) this.visibilite.observe(table);
+    this.suivreContenu(table, () => {
+      if (categorize(table).map((r) => r.cat).join("|") === signature) return;
+      apply();
+      // Tableau caché : mesures refaites à sa prochaine apparition
+      if (!table.offsetParent || !table.getClientRects().length) {
+        delete table.dataset[MESURE];
+        if (this.visibilite) this.visibilite.observe(table);
+      }
+    });
+  }
+
+  // Cases remplies après coup : Sheets Extended 1.x (PC du travail) reconstruit les tableaux du mode lecture et remplit
+  // leurs cases en différé. Les boutons étaient calculés une fois, sur des cases encore vides : la barre restait vide
+  // et tout le tableau s'affichait. On refait les boutons dès que les catégories des lignes changent.
+  suivreContenu(table, maj) {
+    let prevu = false;
+    const obs = new MutationObserver(() => {
+      if (this.decharge) return void obs.disconnect();
+      if (prevu) return;
+      prevu = true;
+      requestAnimationFrame(() => {
+        prevu = false;
+        if (!this.decharge) maj();
+      });
+    });
+    obs.observe(table, { childList: true, subtree: true, characterData: true });
   }
 };
 
@@ -3206,7 +3243,13 @@ module.exports = class PastillesPlugin extends Plugin {
       }
       for (const tr of this.app.workspace.containerEl.querySelectorAll(".workspace-leaf-content[data-type='markdown'] table tbody tr")) {
         const c = tr.cells[0];
-        if (!c || !this.ligneTableauPossible(tr)) continue;
+        if (!c) continue;
+        if (!this.ligneTableauPossible(tr)) {
+          // Ligne devenue impossible (tableau reconnu comme tableau des examens une fois ses cases remplies) : pastille grise retirée
+          const f = c.querySelector(":scope > .pastille-fantome");
+          if (f) f.remove();
+          continue;
+        }
         if (c.querySelector(".pastille")) {
           const f = c.querySelector(":scope > .pastille-fantome");
           if (f) f.remove();
@@ -3299,7 +3342,7 @@ module.exports = class PastillesPlugin extends Plugin {
     if (tr.closest("thead") || tr.querySelector(".exam-emoji-inline-picker") || tr.closest("table.exam-filtrable")) return false;
     const c = tr.cells[0];
     if (!c || c.colSpan > 1) return false;
-    const txt = (c.textContent || "").trim();
+    const txt = (c.textContent || "").replace(/[​⁠﻿]/g, "").trim(); // « ​ » : case vide de Sheets Extended 1.x
     if (!txt || txt === "^" || txt === "<" || c.style.display === "none") return false;
     // Première colonne fusionnée sur plusieurs lignes (« ^ ») : les lignes couvertes n'ont pas leur propre première case
     const rows = tr.closest("table").rows;
@@ -3675,10 +3718,11 @@ module.exports = class CouleursPlugin extends Plugin {
 
   // Tableau des examens : en-tête avec une case « Examen » ; valeurs dans les colonnes à sa droite
   colorer(table, path) {
-    const head = table.querySelector("thead tr") || table.rows[0];
+    // En-tête : thead, sinon la première ligne qui a des cases (Sheets Extended 1.x met des lignes vides en tête)
+    const head = table.querySelector("thead tr") || [...table.rows].find((r) => r.cells.length);
     if (!head) return;
     const hc = [...head.cells];
-    const ex = hc.findIndex((c) => (c.textContent || "").trim() === "Examen");
+    const ex = hc.findIndex((c) => (c.textContent || "").replace(/[​⁠﻿]/g, "").trim() === "Examen");
     if (ex < 0) return;
     const sexe = this.sexeDe(path);
     const full = hc.reduce((s, c) => s + (c.colSpan || 1), 0);
@@ -3719,15 +3763,118 @@ module.exports._test = { positif, lireNormes, bornes, niveau, sexeDeLaNote, cle,
   return module.exports;
 })();
 
-const { Modal, Plugin, apiVersion } = require("obsidian");
+// ===== Bouton Effacer : retire de la note les termes de la note SCRIPT (src/effaceur.js) =====
+const module_effaceur = (function () {
+  const module = { exports: {} };
+const { MarkdownView, Notice, Plugin } = require("obsidian");
 
-// Un seul plugin : chaque module est chargé comme un enfant, et déchargé avec lui.
+// Efface de la note les termes listés dans la note SCRIPT (à la racine du coffre), relue à chaque usage.
+// Chaque passage "entre guillemets" de SCRIPT est un terme : X = un mot (numéro de page),
+// XX, XXX… = n'importe quel texte sur la ligne, les espaces tolèrent aussi les sauts de ligne.
+// Un terme ne s'efface que s'il occupe des lignes entières (évite d'effacer « 1 / 2 » au milieu d'une phrase).
+
+const CLS = "outils-effaceur";
+const SOURCE = "SCRIPT.md";
+
+function construireRegex(terme) {
+  const motif = terme.trim().split(/(X+|\s+)/).filter((p) => p !== "").map((p) => {
+    if (p === "X") return "\\S+";
+    if (/^X+$/.test(p)) return "[^\\n]+?";
+    if (/^\s+$/.test(p)) return "\\s+";
+    return p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }).join("");
+  return new RegExp("^[ \\t]*" + motif + "[ \\t]*(?:\\r?\\n|$)", "gm");
+}
+
+function effacer(texte, termes) {
+  let total = 0;
+  for (const t of termes) texte = texte.replace(construireRegex(t), () => { total++; return ""; });
+  return { texte: total ? texte.replace(/\n{3,}/g, "\n\n") : texte, total };
+}
+
+module.exports = class EffaceurPlugin extends Plugin {
+  onload() {
+    // Bouton en haut à droite de chaque note
+    const addAll = () =>
+      this.app.workspace.getLeavesOfType("markdown").forEach((leaf) => {
+        const view = leaf.view;
+        if (!(view instanceof MarkdownView) || view.containerEl.querySelector("." + CLS)) return;
+        view.addAction("eraser", "Effacer les termes de SCRIPT", () => this.effacerNote(view)).addClass(CLS);
+      });
+    this.app.workspace.onLayoutReady(addAll);
+    this.registerEvent(this.app.workspace.on("layout-change", addAll));
+
+    this.addCommand({
+      id: "effacer-termes",
+      name: "Effacer les termes de SCRIPT (sélection ou note entière)",
+      checkCallback: (checking) => {
+        const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+        if (!view) return false;
+        if (!checking) this.effacerNote(view);
+        return true;
+      },
+    });
+  }
+
+  onunload() {
+    document.querySelectorAll("." + CLS).forEach((b) => b.remove());
+  }
+
+  async termes() {
+    const f = this.app.vault.getAbstractFileByPath(SOURCE);
+    if (!f) return null;
+    return [...(await this.app.vault.read(f)).matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  }
+
+  async effacerNote(view) {
+    const termes = await this.termes();
+    if (!termes) { new Notice("Note SCRIPT introuvable à la racine du coffre"); return; }
+    let total = 0;
+    // Sélection en mode édition : seulement la sélection
+    if (view.getMode() === "source" && view.editor.somethingSelected()) {
+      const r = effacer(view.editor.getSelection(), termes);
+      total = r.total;
+      if (total) view.editor.replaceSelection(r.texte);
+    } else if (view.file) {
+      // Note entière par le fichier : l'éditeur caché du mode lecture peut être périmé
+      await this.app.vault.process(view.file, (data) => {
+        const r = effacer(data, termes);
+        total = r.total;
+        return r.texte;
+      });
+    }
+    new Notice(total + " passage(s) effacé(s)");
+  }
+};
+
+  return module.exports;
+})();
+
+// ===== Plugin principal (src/principal.js) =====
+const MODULES = { copier: module_copier, examens: module_examens, tableaux: module_tableaux, filtres: module_filtres, replier: module_replier, pastilles: module_pastilles, couleurs: module_couleurs, effaceur: module_effaceur };
+
+const { Modal, Notice, Plugin, apiVersion } = require("obsidian");
+
+// Un seul plugin : chaque module (MODULES, écrit par build.cjs) est chargé comme un enfant, et déchargé avec lui.
 // Un module qui plante au chargement n'empêche plus les autres ; la commande Diagnostic dit lequel et pourquoi.
+
+const INVISIBLES = /[​⁠﻿]/g;
+const propre = (el) => (el.textContent || "").replace(INVISIBLES, "").trim();
+
+// a plus ancien que b (« 1.2.10 » < « 2.0.3 »)
+function plusAncien(a, b) {
+  const x = String(a || "").split(".").map((n) => parseInt(n, 10) || 0);
+  const y = String(b || "").split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0);
+  }
+  return false;
+}
+
 module.exports = class OutilsHospitPlugin extends Plugin {
   onload() {
     this.etatModules = [];
-    const modules = { copier: module_copier, examens: module_examens, tableaux: module_tableaux, filtres: module_filtres, replier: module_replier, pastilles: module_pastilles, couleurs: module_couleurs };
-    for (const [nom, Module] of Object.entries(modules)) {
+    for (const [nom, Module] of Object.entries(MODULES)) {
       const k = this.etatModules.push([nom, "chargé"]) - 1;
       const echec = (err) => {
         this.etatModules[k] = [nom, "ERREUR : " + (err && err.message ? err.message : err)];
@@ -3744,29 +3891,80 @@ module.exports = class OutilsHospitPlugin extends Plugin {
       }
     }
     this.addCommand({ id: "diagnostic", name: "Diagnostic", callback: () => this.diagnostic() });
+    // Sheets Extended trop ancien sur ce PC : dit une fois au démarrage, puisque personne ne lance le Diagnostic
+    this.app.workspace.onLayoutReady(() => {
+      const avis = this.avisSheets();
+      if (avis) new Notice("Outils hospit : " + avis, 20000);
+    });
+  }
+
+  // Sheets Extended (cases fusionnées) : les versions 1.x reconstruisent les tableaux du mode lecture
+  // (deux lignes vides en tête, cases remplies en différé) ; avant la 2.0.3, les cases fusionnées
+  // ne marchent plus en mode modification depuis Obsidian 1.13. Les modules suivent, mais mieux vaut le mettre à jour.
+  avisSheets() {
+    const p = this.app.plugins;
+    if (!p || !p.enabledPlugins || !p.enabledPlugins.has("sheets") || !p.manifests || !p.manifests.sheets) return "";
+    const v = p.manifests.sheets.version || "";
+    const ancien = plusAncien(v, "2.0.0") || (plusAncien(v, "2.0.3") && !plusAncien(apiVersion, "1.13.0"));
+    if (!ancien) return "";
+    return "Sheets Extended est en version " + v + " sur ce PC. Mettez-le à jour : Réglages, Modules complémentaires, Vérifier les mises à jour.";
   }
 
   diagnostic() {
     const v = (typeof process !== "undefined" && process.versions) || {};
+    const p = this.app.plugins || {};
+    const version = (id) => (p.manifests && p.manifests[id] ? p.manifests[id].version : "?");
+    const actifs = [...(p.enabledPlugins || [])].sort().map((id) => id + " " + version(id));
     const lignes = [
       "Outils hospit " + this.manifest.version + " (dossier " + this.manifest.dir + ")",
       "Obsidian " + apiVersion + ", Electron " + (v.electron || "?") + ", Chrome " + (v.chrome || "?"),
-      "",
-      ...this.etatModules.map(([n, e]) => n + " : " + e),
-      "",
+      "Modules complémentaires actifs : " + (actifs.join(", ") || "aucun"),
     ];
-    const vue = this.app.workspace.getActiveFile();
-    const root = this.app.workspace.activeLeaf && this.app.workspace.activeLeaf.view.containerEl;
-    if (vue && root) {
+    const avis = this.avisSheets();
+    if (avis) lignes.push("À faire : " + avis);
+    lignes.push("", ...this.etatModules.map(([n, e]) => n + " : " + e), "");
+
+    const leaf = this.app.workspace.activeLeaf;
+    const vue = leaf && leaf.view;
+    if (vue && vue.file && vue.containerEl) {
+      const lecture = vue.getMode && vue.getMode() === "preview";
+      // Seulement les tableaux du mode affiché : l'autre mode, caché, a aussi les siens
+      const root = vue.containerEl.querySelector(lecture ? ".markdown-reading-view" : ".markdown-source-view") || vue.containerEl;
       const tables = [...root.querySelectorAll("table")];
-      const examens = tables.filter((t) => [...(t.querySelector("tr") || { children: [] }).children].some((c) => (c.textContent || "").trim() === "Examen"));
-      lignes.push("Note : " + vue.basename);
+      const examens = tables.filter((t) => [...t.rows].slice(0, 4).some((r) => [...r.cells].some((c) => propre(c) === "Examen")));
+      lignes.push("Note : " + vue.file.basename + " (mode " + (lecture ? "lecture" : "modification") + ")");
       lignes.push("Tableaux affichés : " + tables.length + ", dont tableau des examens : " + examens.length);
-      lignes.push("Boutons de catégorie affichés : " + root.querySelectorAll(".exam-filtre-barre .exam-filtre-bouton").length);
+      examens.forEach((t, k) => {
+        const avant = t.previousElementSibling;
+        const barre = avant && avant.classList.contains("exam-filtre-barre") ? avant : null;
+        const vides = [...t.rows].filter((r) => !r.cells.length).length;
+        const entete = t.querySelector("thead tr") || [...t.rows].find((r) => r.cells.length);
+        lignes.push(
+          "Examens " + (k + 1) + " : " + t.rows.length + " lignes dont " + vides + " vides, en-tête " + (t.tHead ? "dans thead" : "hors thead") +
+            " (« " + (entete ? [...entete.cells].slice(0, 3).map(propre).join(" | ") : "") + " »)"
+        );
+        lignes.push(
+          "  Sheets : " + ([t.id, t.dataset.sheetsProcessed && "traité"].filter(Boolean).join(", ") || "rien") +
+            " ; filtre : " + (t.dataset.examFiltreFait ? "posé" : "absent") + (t.dataset.examFiltreMesure ? ", mesuré" : "") +
+            " ; barre : " + (barre ? barre.querySelectorAll(".exam-filtre-bouton").length + " bouton(s) de catégorie" : "absente")
+        );
+      });
     }
+    const texte = lignes.join("\n");
     const m = new Modal(this.app);
     m.titleEl.setText("Outils hospit : diagnostic");
-    m.contentEl.createEl("pre", { text: lignes.join("\n") }).style.whiteSpace = "pre-wrap";
+    m.contentEl.createEl("pre", { text: texte }).style.whiteSpace = "pre-wrap";
+    const b = m.contentEl.createEl("button", { text: "Copier le diagnostic" });
+    b.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(texte);
+        b.setText("Copié");
+      } catch (e) {
+        b.setText("Copie impossible");
+      }
+    });
     m.open();
   }
 };
+
+module.exports._test = { plusAncien };

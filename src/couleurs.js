@@ -223,10 +223,11 @@ module.exports = class CouleursPlugin extends Plugin {
 
   // Tableau des examens : en-tête avec une case « Examen » ; valeurs dans les colonnes à sa droite
   colorer(table, path) {
-    const head = table.querySelector("thead tr") || table.rows[0];
+    // En-tête : thead, sinon la première ligne qui a des cases (Sheets Extended 1.x met des lignes vides en tête)
+    const head = table.querySelector("thead tr") || [...table.rows].find((r) => r.cells.length);
     if (!head) return;
     const hc = [...head.cells];
-    const ex = hc.findIndex((c) => (c.textContent || "").trim() === "Examen");
+    const ex = hc.findIndex((c) => (c.textContent || "").replace(/[​⁠﻿]/g, "").trim() === "Examen");
     if (ex < 0) return;
     const sexe = this.sexeDe(path);
     const full = hc.reduce((s, c) => s + (c.colSpan || 1), 0);
