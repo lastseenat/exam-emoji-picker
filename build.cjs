@@ -11,7 +11,7 @@ const MODULES = [
   ["replier", "Bouton Replier tout en haut à droite des notes"],
   ["pastilles", "Pastilles rouges sur les lignes importantes"],
   ["couleurs", "Tableau des examens : valeurs basses en bleu, hautes en rouge"],
-  ["cremojis", "Émoji devant le titre des CR, d'après la note Émojis des CR"],
+  ["cremojis", "Émoji automatique devant le titre des CR et les médicaments du tableau Traitement"],
   ["effaceur", "Bouton Effacer : retire de la note les termes de la note SCRIPT"],
 ];
 const STYLES = ["copier", "examens", "tableaux", "cellules-fusionnees", "details-examen-conditionnels", "filtres", "pastilles", "couleurs"];

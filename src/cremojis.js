@@ -1,9 +1,13 @@
 const { Plugin, TFile } = require("obsidian");
 
-// Émoji ajouté devant le titre d'un CR (« > [!NOTE]- Scanner crâne 3/12 » → « > [!NOTE]- 📡 Scanner crâne 3/12 »)
-// d'après la note « Émojis des CR » (tableau « Mots | Émoji »), dès qu'on arrête de taper.
+// Émoji ajouté dès qu'on arrête de taper :
+// - devant le titre d'un CR (« > [!NOTE]- Scanner crâne 3/12 » → « > [!NOTE]- 📡 Scanner crâne 3/12 »), d'après la note « Émojis des CR »
+// - devant un médicament du tableau sous le titre Traitement (« ~~Tramadol 50~~ » → « ~~😩 Tramadol 50~~ »),
+//   d'après la note « Émojis des médicaments »
+// Les deux notes : tableau « Mots | Émoji », cherchées partout dans le coffre (Générateur d'abord).
 
-const NOM = "Émojis des CR";
+const NOTES = { cr: "Émojis des CR", med: "Émojis des médicaments" };
+const CELLULE = /^(\|[ \t]*)(~~)?([^|]*)\|/; // 1re case d'une ligne de tableau, barrée ou non
 const TITRE = /^(>\s*\[![^\]]+\][+-]?[ \t]+)(\S.*)$/;
 const EMOJI = /^\p{Extended_Pictographic}/u;
 const ATTENTE = 1000; // ms sans frappe avant d'ajouter l'émoji
@@ -39,12 +43,15 @@ function emojiPour(titre, regles) {
 
 module.exports = class CrEmojisPlugin extends Plugin {
   onload() {
-    this.regles = null;
+    this.regles = {};
     this.minuteur = null;
-    this.registerEvent(this.app.vault.on("modify", (f) => { if (f instanceof TFile && f.basename === NOM) this.regles = null; }));
+    this.registerEvent(this.app.vault.on("modify", (f) => {
+      if (!(f instanceof TFile)) return;
+      for (const [k, nom] of Object.entries(NOTES)) if (f.basename === nom) delete this.regles[k];
+    }));
     this.registerEvent(this.app.workspace.on("editor-change", (editor) => {
       clearTimeout(this.minuteur);
-      this.minuteur = setTimeout(() => this.completer(editor).catch((e) => console.error("Outils hospit, émojis des CR", e)), ATTENTE);
+      this.minuteur = setTimeout(() => this.completer(editor).catch((e) => console.error("Outils hospit, émojis automatiques", e)), ATTENTE);
     }));
   }
 
@@ -52,30 +59,44 @@ module.exports = class CrEmojisPlugin extends Plugin {
     clearTimeout(this.minuteur);
   }
 
-  async chargerRegles() {
-    if (this.regles) return this.regles;
-    const notes = this.app.vault.getMarkdownFiles().filter((n) => n.basename === NOM);
+  async chargerRegles(k) {
+    if (this.regles[k]) return this.regles[k];
+    const notes = this.app.vault.getMarkdownFiles().filter((n) => n.basename === NOTES[k]);
     const f = notes.find((n) => n.path.startsWith("Générateur/")) || notes[0];
-    this.regles = f ? lireRegles(await this.app.vault.cachedRead(f)) : [];
-    return this.regles;
+    this.regles[k] = f ? lireRegles(await this.app.vault.cachedRead(f)) : [];
+    return this.regles[k];
   }
 
   async completer(editor) {
     const n = editor.lineCount();
-    // Rien à faire sans titre de callout : on évite de lire la note des règles à chaque frappe
-    const lignes = [];
+    // Lignes sans émoji à compléter : [ligne, texte, position d'insertion, texte à reconnaître, règles]
+    // Rien à faire sans candidat : on évite de lire les notes de règles à chaque frappe
+    const cands = [];
+    let traitement = false;
     for (let i = 0; i < n; i++) {
-      const m = editor.getLine(i).match(TITRE);
-      if (m && !EMOJI.test(m[2])) lignes.push([i, m]);
+      const l = editor.getLine(i);
+      if (/^#{1,6}\s/.test(l)) { traitement = /traitement/i.test(l); continue; }
+      const m = l.match(TITRE);
+      if (m) {
+        if (!EMOJI.test(m[2])) cands.push([i, l, m[1].length, m[2], "cr"]);
+        continue;
+      }
+      if (!traitement) continue;
+      const c = l.match(CELLULE);
+      if (!c || /^\s*\|[\s|:-]+\|\s*$/.test(l)) continue;
+      const nom = c[3].replace(/~~/g, "").trim();
+      // Case vide, fusionnée (< ^), titre en gras ou déjà avec émoji : rien
+      if (!nom || /^[<^]$/.test(nom) || /^\*\*/.test(nom) || EMOJI.test(nom)) continue;
+      cands.push([i, l, c[1].length + (c[2] ? 2 : 0), nom, "med"]);
     }
-    if (!lignes.length) return;
-    const regles = await this.chargerRegles();
-    for (const [i, m] of lignes) {
-      if (editor.getLine(i) !== m[0]) continue; // ligne modifiée entretemps
-      const emo = emojiPour(m[2], regles);
-      if (emo) editor.replaceRange(emo + " ", { line: i, ch: m[1].length });
+    if (!cands.length) return;
+    for (const [i, l, pos, texte, k] of cands) {
+      const regles = await this.chargerRegles(k);
+      if (editor.getLine(i) !== l) continue; // ligne modifiée entretemps
+      const emo = emojiPour(texte, regles);
+      if (emo) editor.replaceRange(emo + " ", { line: i, ch: pos });
     }
   }
 };
 
-module.exports._test = { lireRegles, emojiPour };
+module.exports._test = { lireRegles, emojiPour, CELLULE };

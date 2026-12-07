@@ -696,11 +696,14 @@ module.exports = class ExamFiltresPlugin extends Plugin {
       if (neu === null) return void new Notice("Partie déjà présente ou tableau introuvable");
       const cm = view.editor.cm;
       if (cm && cm.dispatch) {
-        // Seul le passage modifié est remplacé
+        // Seules les lignes modifiées sont remplacées, en lignes entières : coupé au caractère près, le passage tombait
+        // au milieu d'un émoji quand le titre ajouté et le suivant commencent par la même moitié (🧠 avant 🦴), et rien ne s'affichait
         let a = 0;
         while (a < old.length && old[a] === neu[a]) a++;
+        a = old.lastIndexOf("\n", a - 1) + 1;
         let b = 0;
         while (b < old.length - a && old[old.length - 1 - b] === neu[neu.length - 1 - b]) b++;
+        while (b > 0 && old[old.length - b] !== "\n") b--; // fin de passage sur une fin de ligne
         const top = cm.scrollDOM.scrollTop;
         cm.dispatch({ changes: { from: a, to: old.length - b, insert: neu.slice(a, neu.length - b) }, scrollIntoView: false });
         requestAnimationFrame(() => (cm.scrollDOM.scrollTop = top));
