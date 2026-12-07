@@ -3824,6 +3824,13 @@ function lireRegles(texte) {
   return regles;
 }
 
+// Balises en tête du texte (pastille rouge « <span class="pastille"></span> ») : l'émoji se place après elles,
+// et c'est le texte qui les suit qui dit s'il y a déjà un émoji. Renvoie [position d'insertion, texte après les balises]
+function apresBalises(texte, debut) {
+  const b = texte.match(/^\s*(?:<[^>]*>\s*)*/)[0];
+  return [debut + b.length, texte.slice(b.length).trim()];
+}
+
 function emojiPour(titre, regles) {
   const t = sansAccent(titre);
   for (const [re, emo] of regles) if (re.test(t)) return emo;
@@ -3857,38 +3864,48 @@ module.exports = class CrEmojisPlugin extends Plugin {
   }
 
   async completer(editor) {
-    const n = editor.lineCount();
-    // Lignes sans émoji à compléter : [ligne, texte, position d'insertion, texte à reconnaître, règles]
-    // Rien à faire sans candidat : on évite de lire les notes de règles à chaque frappe
-    const cands = [];
-    let traitement = false;
-    for (let i = 0; i < n; i++) {
-      const l = editor.getLine(i);
-      if (/^#{1,6}\s/.test(l)) { traitement = /traitement/i.test(l); continue; }
-      const m = l.match(TITRE);
-      if (m) {
-        if (!EMOJI.test(m[2])) cands.push([i, l, m[1].length, m[2], "cr"]);
-        continue;
+    // Pas pendant un passage précédent (règles en cours de lecture : le même émoji serait ajouté deux fois),
+    // ni dans une fenêtre en arrière-plan : une note modifiée sur un autre PC et arrivée par Sync y recevrait
+    // aussi l'émoji, et les deux ajouts se cumuleraient
+    if (this.enCours || !document.hasFocus()) return;
+    this.enCours = true;
+    try {
+      const n = editor.lineCount();
+      // Lignes sans émoji à compléter : [ligne, texte, position d'insertion, texte à reconnaître, règles]
+      // Rien à faire sans candidat : on évite de lire les notes de règles à chaque frappe
+      const cands = [];
+      let traitement = false;
+      for (let i = 0; i < n; i++) {
+        const l = editor.getLine(i);
+        if (/^#{1,6}\s/.test(l)) { traitement = /traitement/i.test(l); continue; }
+        const m = l.match(TITRE);
+        if (m) {
+          const [pos, texte] = apresBalises(m[2], m[1].length);
+          if (texte && !EMOJI.test(texte)) cands.push([i, l, pos, texte, "cr"]);
+          continue;
+        }
+        if (!traitement) continue;
+        const c = l.match(CELLULE);
+        if (!c || /^\s*\|[\s|:-]+\|\s*$/.test(l)) continue;
+        const [pos, brut] = apresBalises(c[3], c[1].length + (c[2] ? 2 : 0));
+        const nom = brut.replace(/~~/g, "").trim();
+        // Case vide, fusionnée (< ^), titre en gras ou déjà avec émoji : rien
+        if (!nom || /^[<^]$/.test(nom) || /^\*\*/.test(nom) || EMOJI.test(nom)) continue;
+        cands.push([i, l, pos, nom, "med"]);
       }
-      if (!traitement) continue;
-      const c = l.match(CELLULE);
-      if (!c || /^\s*\|[\s|:-]+\|\s*$/.test(l)) continue;
-      const nom = c[3].replace(/~~/g, "").trim();
-      // Case vide, fusionnée (< ^), titre en gras ou déjà avec émoji : rien
-      if (!nom || /^[<^]$/.test(nom) || /^\*\*/.test(nom) || EMOJI.test(nom)) continue;
-      cands.push([i, l, c[1].length + (c[2] ? 2 : 0), nom, "med"]);
-    }
-    if (!cands.length) return;
-    for (const [i, l, pos, texte, k] of cands) {
-      const regles = await this.chargerRegles(k);
-      if (editor.getLine(i) !== l) continue; // ligne modifiée entretemps
-      const emo = emojiPour(texte, regles);
-      if (emo) editor.replaceRange(emo + " ", { line: i, ch: pos });
+      for (const [i, l, pos, texte, k] of cands) {
+        const regles = await this.chargerRegles(k);
+        if (editor.getLine(i) !== l) continue; // ligne modifiée entretemps
+        const emo = emojiPour(texte, regles);
+        if (emo) editor.replaceRange(emo + " ", { line: i, ch: pos });
+      }
+    } finally {
+      this.enCours = false;
     }
   }
 };
 
-module.exports._test = { lireRegles, emojiPour, CELLULE };
+module.exports._test = { lireRegles, emojiPour, CELLULE, apresBalises };
 
   return module.exports;
 })();
