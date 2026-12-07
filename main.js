@@ -3786,7 +3786,7 @@ const module_effaceur = (function () {
   const module = { exports: {} };
 const { MarkdownView, Notice, Plugin } = require("obsidian");
 
-// Efface de la note les termes listés dans la note SCRIPT (à la racine du coffre), relue à chaque usage.
+// Efface de la note les termes listés dans la note SCRIPT (où qu'elle soit dans le coffre, Générateur d'abord), relue à chaque usage.
 // Chaque passage "entre guillemets" de SCRIPT est un terme, effacé là où il se trouve dans la ligne
 // (les courriers collés tiennent souvent sur une seule ligne de plusieurs milliers de caractères) :
 // - X = un nombre (numéro de page « 1 / 3 »)
@@ -3795,7 +3795,7 @@ const { MarkdownView, Notice, Plugin } = require("obsidian");
 // - un espace = un ou plusieurs espaces ou sauts de ligne, avec un deux-points permis avant (« Patient: »)
 
 const CLS = "outils-effaceur";
-const SOURCE = "SCRIPT.md";
+const SOURCE = "SCRIPT";
 
 const MAJ = "A-ZÀ-ÖØ-Þ";
 const NOM = `[${MAJ}][${MAJ}'’-]+(?:\\s+[${MAJ}][${MAJ}'’-]+)*,?\\s+[${MAJ}][a-zß-öø-ÿ'’]+(?:-[${MAJ}][a-zß-öø-ÿ'’]+)?`;
@@ -3882,14 +3882,15 @@ module.exports = class EffaceurPlugin extends Plugin {
   }
 
   async termes() {
-    const f = this.app.vault.getAbstractFileByPath(SOURCE);
+    const notes = this.app.vault.getMarkdownFiles().filter((n) => n.basename === SOURCE);
+    const f = notes.find((n) => n.path.startsWith("Générateur/")) || notes[0];
     if (!f) return null;
     return [...(await this.app.vault.read(f)).matchAll(/"([^"]+)"/g)].map((m) => m[1]);
   }
 
   async effacerNote(view) {
     const termes = await this.termes();
-    if (!termes) { new Notice("Note SCRIPT introuvable à la racine du coffre"); return; }
+    if (!termes) { new Notice("Note SCRIPT introuvable dans le coffre"); return; }
     let total = 0;
     // Sélection en mode édition : seulement la sélection
     if (view.getMode() === "source" && view.editor.somethingSelected()) {
