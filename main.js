@@ -1204,10 +1204,13 @@ class ExamEmojiModal extends Modal {
 }
 
 // Liste des examens à ajouter : on tape pour filtrer, Entrée sur un texte absent de la liste l'ajoute tel quel
+// Après les examens de la catégorie : ceux des autres catégories qui correspondent au texte tapé
+// (PCR tapée sur une ligne dont la liste ne la contient pas : proposée quand même, sans la retaper)
 class ExamNameModal extends SuggestModal {
-  constructor(app, names, title, onChoose) {
+  constructor(app, names, title, onChoose, autres = []) {
     super(app);
     this.names = names;
+    this.autres = autres.filter((n) => !names.includes(n));
     this.onChoose = onChoose;
     this.setPlaceholder(`${title} : examen à ajouter (Entrée sur un texte libre pour l’ajouter tel quel)`);
   }
@@ -1215,7 +1218,8 @@ class ExamNameModal extends SuggestModal {
   getSuggestions(query) {
     const q = normalize(query.trim());
     const list = this.names.filter((name) => normalize(name).includes(q));
-    if (q && !this.names.some((name) => normalize(name) === q)) list.push({ free: query.trim() });
+    if (q) list.push(...this.autres.filter((name) => normalize(name).includes(q)));
+    if (q && !list.some((name) => typeof name === "string" && normalize(name) === q)) list.push({ free: query.trim() });
     return list;
   }
 
@@ -1418,7 +1422,7 @@ module.exports = class ExamEmojiPickerPlugin extends Plugin {
       return;
     }
     const title = label ? `${stripVariation(emoji)} ${label}` : "Tous les examens";
-    new ExamNameModal(this.app, this.examsFor(label), title, (name) => this.insertExam(target, name)).open();
+    new ExamNameModal(this.app, this.examsFor(label), title, (name) => this.insertExam(target, name), this.examsFor(null)).open();
   }
 
   // Ligne de la note qui correspond au bouton cliqué
@@ -1642,7 +1646,7 @@ function replaceExamButtonAt(source, targetIndex, emoji) {
   return replaced ? updated : source;
 }
 
-module.exports._internals = { addExamToTable, labelOfEmoji, emojiOf };
+module.exports._internals = { addExamToTable, labelOfEmoji, emojiOf, ExamNameModal };
 
   return module.exports;
 })();

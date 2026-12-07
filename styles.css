@@ -305,6 +305,15 @@ table.exam-filtrable .exam-filtre-label {
 table.exam-filtrable thead th.exam-filtre-fixe {
   z-index: 3;
 }
+/* Mode lecture : la case de l'émoji, fusionnée sur toutes les lignes de la catégorie, appartient à la première d'entre elles ;
+   une sélection à la souris qui l'atteignait prenait toutes les lignes de la catégorie au-dessus. La souris la traverse
+   (la sélection s'arrête au nom de l'examen de la ligne), ses boutons (émoji, +) restent cliquables */
+.markdown-reading-view table.exam-filtrable td.exam-filtre-fixe:not(.exam-filtre-label) {
+  pointer-events: none;
+}
+.markdown-reading-view table.exam-filtrable td.exam-filtre-fixe:not(.exam-filtre-label) button {
+  pointer-events: auto;
+}
 /* Mode modification : le tableau n'y est pas le cadre qui défile, le décalage poussait la case Examen sur la 1re date */
 .markdown-source-view table.exam-filtrable .exam-filtre-fixe {
   left: auto !important;
