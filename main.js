@@ -3769,27 +3769,40 @@ const module_effaceur = (function () {
 const { MarkdownView, Notice, Plugin } = require("obsidian");
 
 // Efface de la note les termes listés dans la note SCRIPT (à la racine du coffre), relue à chaque usage.
-// Chaque passage "entre guillemets" de SCRIPT est un terme : X = un mot (numéro de page),
-// XX, XXX… = n'importe quel texte sur la ligne, les espaces tolèrent aussi les sauts de ligne.
-// Un terme ne s'efface que s'il occupe des lignes entières (évite d'effacer « 1 / 2 » au milieu d'une phrase).
+// Chaque passage "entre guillemets" de SCRIPT est un terme, effacé là où il se trouve dans la ligne
+// (les courriers collés tiennent souvent sur une seule ligne de plusieurs milliers de caractères) :
+// - X = un nombre (numéro de page « 1 / 3 »)
+// - XX, XXX… au début ou à la fin du terme = un nom (« DUPONT Jean », « CAIS, Sandra ») ou sinon un mot (date, IPP)
+// - XX, XXX… au milieu = un court texte jusqu'à la suite du terme (« 05/12/2026 11:08:56 » dans « Mot du XX - XX »)
+// - un espace = un ou plusieurs espaces ou sauts de ligne, avec un deux-points permis avant (« Patient: »)
 
 const CLS = "outils-effaceur";
 const SOURCE = "SCRIPT.md";
 
+const MAJ = "A-ZÀ-ÖØ-Þ";
+const NOM = `[${MAJ}][${MAJ}'’-]+(?:\\s+[${MAJ}][${MAJ}'’-]+)*,?\\s+[${MAJ}][a-zß-öø-ÿ'’]+(?:-[${MAJ}][a-zß-öø-ÿ'’]+)?`;
+const BORD = `(?:${NOM}|\\S+?)`;
+
 function construireRegex(terme) {
-  const motif = terme.trim().split(/(X+|\s+)/).filter((p) => p !== "").map((p) => {
-    if (p === "X") return "\\S+";
-    if (/^X+$/.test(p)) return "[^\\n]+?";
-    if (/^\s+$/.test(p)) return "\\s+";
+  const parties = terme.trim().split(/(X+|\s+)/).filter((p) => p !== "");
+  const motif = parties.map((p, i) => {
+    if (p === "X") return "\\d+";
+    if (/^X+$/.test(p)) {
+      if (i === parties.length - 1) return `(?:${NOM}|\\S+)`;
+      return i === 0 ? BORD : "[^\\n]{1,60}?";
+    }
+    if (/^\s+$/.test(p)) return ":?\\s+";
     return p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   }).join("");
-  return new RegExp("^[ \\t]*" + motif + "[ \\t]*(?:\\r?\\n|$)", "gm");
+  // Bornes : pas d'effacement au milieu d'un mot
+  return new RegExp("(?<![\\p{L}\\d])" + motif + "(?![\\p{L}\\d])", "gu");
 }
 
 function effacer(texte, termes) {
   let total = 0;
-  for (const t of termes) texte = texte.replace(construireRegex(t), () => { total++; return ""; });
-  return { texte: total ? texte.replace(/\n{3,}/g, "\n\n") : texte, total };
+  for (const t of termes) texte = texte.replace(construireRegex(t), () => { total++; return " "; });
+  if (total) texte = texte.replace(/[ \t]{2,}/g, " ").replace(/^[ \t]+|[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n");
+  return { texte, total };
 }
 
 module.exports = class EffaceurPlugin extends Plugin {
