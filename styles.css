@@ -326,6 +326,14 @@ table.exam-filtrable thead th.exam-filtre-fixe {
   left: auto !important;
   transform: translateX(var(--exam-defile-x, 0px));
 }
+/* Nom de l'examen : la colonne était parfois plus étroite que le nom, qui débordait sur les dates passant dessous */
+.markdown-source-view table.exam-filtrable .exam-filtre-label {
+  min-width: max-content !important;
+}
+/* Ligne d'en-tête hors thead : la case Examen passait sous les dates de l'en-tête (même niveau d'empilement) */
+.markdown-source-view table.exam-filtrable th.exam-filtre-fixe {
+  z-index: 3;
+}
 
 /* Tableau des jours (1re colonne « Date », repéré par le plugin) : colonnes de même largeur, ligne d'en-tête et colonne des dates figées */
 table.tableau-jours {

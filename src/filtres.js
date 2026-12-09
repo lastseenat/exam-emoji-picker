@@ -409,9 +409,20 @@ module.exports = class ExamFiltresPlugin extends Plugin {
           if (table.style.getPropertyValue("--entete-decalage") !== dec) table.style.setProperty("--entete-decalage", dec);
           // Mode modification : la colonne Examen (et la case émoji) ne peut pas y être collante (le cadre qui défile
           // de gauche à droite est autour du tableau) ; elle est décalée du défilement horizontal, voir filtres.css
+          // Décalage = ce qu'il faut pour amener la colonne au bord gauche visible du cadre qui défile (marge intérieure
+          // comprise : le cadre d'Obsidian a 16 px de marge où les dates restaient visibles à gauche des émojis)
           if (table.classList.contains("exam-filtrable") && table.closest(".markdown-source-view")) {
-            let x = table.scrollLeft;
-            for (let el = table.parentElement; el && !el.matches(".cm-scroller, .workspace-leaf"); el = el.parentElement) x += el.scrollLeft;
+            let cadreX = null;
+            for (let el = table; el && !el.matches(".cm-scroller, .workspace-leaf"); el = el.parentElement) {
+              if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX !== "visible") { cadreX = el; break; }
+            }
+            const fixe = table.querySelector(".exam-filtre-fixe");
+            let x = 0;
+            if (cadreX && fixe) {
+              const avant = parseFloat(table.style.getPropertyValue("--exam-defile-x")) || 0;
+              const origine = fixe.getBoundingClientRect().left - avant; // position de la colonne sans décalage
+              x = Math.max(0, cadreX.getBoundingClientRect().left + cadreX.clientLeft - origine);
+            }
             const v = Math.round(x) + "px";
             if (table.style.getPropertyValue("--exam-defile-x") !== v) table.style.setProperty("--exam-defile-x", v);
           }
