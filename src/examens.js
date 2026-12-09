@@ -417,23 +417,31 @@ module.exports = class ExamEmojiPickerPlugin extends Plugin {
       requestAnimationFrame(() => {
         if (cm.scrollDOM.scrollTop !== top) cm.scrollDOM.scrollTop = top;
       });
-      return;
+      return void montrerCategorie(view, result.emoji);
     }
     // Mode lecture : l'éditeur caché n'enregistre pas, on écrit dans le fichier
     const preview = view.previewMode;
     const scroll = preview && preview.getScroll ? preview.getScroll() : null;
+    let emoji = "";
     await this.app.vault.process(view.file, (data) => {
       const crlf = data.includes("\r\n");
       const lines = data.replace(/\r\n/g, "\n").split("\n");
       const result = addExamToTable(lines, line, name, cible);
       if (!result) return data;
+      emoji = result.emoji;
       lines.splice(result.start, result.end - result.start, ...result.tableLines);
       const out = lines.join("\n");
       return crlf ? out.replace(/\n/g, "\r\n") : out;
     });
     if (scroll != null) for (const delay of [0, 100, 300]) setTimeout(() => preview.applyScroll(scroll), delay);
+    montrerCategorie(view, emoji);
   }
 };
+
+// Filtre des catégories (filtres.js) placé sur celle de l'examen ajouté
+function montrerCategorie(view, emoji) {
+  if (emoji && view.file) window.dispatchEvent(new CustomEvent("outils-hospit-examen-ajoute", { detail: { path: view.file.path, emoji } }));
+}
 
 // ---------- Colonne « Examen » : une ligne par examen, l'émoji de la catégorie fusionné sur ses lignes (« ^ ») ----------
 
@@ -520,7 +528,7 @@ function addExamToTable(lines, rowLine, name, emojiCible = null) {
     added.cells[1] = label;
     rows.splice(last + 1, 0, added);
   }
-  return { start, end, tableLines: rows.map(joinRow) };
+  return { start, end, tableLines: rows.map(joinRow), emoji };
 }
 
 function addPickersToExamRows(source) {

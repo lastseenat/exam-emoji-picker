@@ -387,6 +387,23 @@ module.exports = class ExamFiltresPlugin extends Plugin {
   onload() {
     this.decharge = false; // passe à true au déchargement : les observateurs de tableaux s'arrêtent
     this.choix = new Map(); // chemin de la note -> catégorie choisie ("" = tout)
+    // Examen ajouté par le bouton + (examens.js) : le filtre passe sur sa catégorie, sinon il restait sur une autre
+    // et l'examen ajouté (ou la catégorie créée, ☣️ pour des hémocultures) n'apparaissait pas
+    this.appliquers = new Map(); // tableau des examens -> { path, apply }
+    this.registerDomEvent(window, "outils-hospit-examen-ajoute", (e) => {
+      const { path, emoji } = e.detail || {};
+      const cat = (emoji || "").replace(/️/g, "").trim();
+      if (!path || !cat) return;
+      this.choix.set(path, cat);
+      const reappliquer = () => {
+        for (const [table, a] of this.appliquers) {
+          if (!table.isConnected) this.appliquers.delete(table);
+          else if (a.path === path) a.apply();
+        }
+      };
+      reappliquer();
+      for (const delai of [100, 400]) setTimeout(reappliquer, delai); // tableau redessiné après l'écriture
+    });
     // Tableau des jours : position de défilement par note, gardée pendant que la note est ouverte
     // (le tableau redessiné au clic dans une case ne repart pas en bas) ; oubliée à la réouverture : retour en bas
     this.posJours = new Map();
@@ -829,6 +846,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
       if (this.visibilite) this.visibilite.unobserve(table);
     };
     this.mesures.set(table, measure);
+    this.appliquers.set(table, { path, apply });
     // Émojis en image : leur largeur n'est connue qu'une fois chargés, la colonne Examen est remesurée à ce moment
     table.addEventListener("load", () => elargirLabels(table), true);
     setTimeout(() => table.isConnected && elargirLabels(table), 800);

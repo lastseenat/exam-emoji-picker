@@ -1514,23 +1514,31 @@ module.exports = class ExamEmojiPickerPlugin extends Plugin {
       requestAnimationFrame(() => {
         if (cm.scrollDOM.scrollTop !== top) cm.scrollDOM.scrollTop = top;
       });
-      return;
+      return void montrerCategorie(view, result.emoji);
     }
     // Mode lecture : l'éditeur caché n'enregistre pas, on écrit dans le fichier
     const preview = view.previewMode;
     const scroll = preview && preview.getScroll ? preview.getScroll() : null;
+    let emoji = "";
     await this.app.vault.process(view.file, (data) => {
       const crlf = data.includes("\r\n");
       const lines = data.replace(/\r\n/g, "\n").split("\n");
       const result = addExamToTable(lines, line, name, cible);
       if (!result) return data;
+      emoji = result.emoji;
       lines.splice(result.start, result.end - result.start, ...result.tableLines);
       const out = lines.join("\n");
       return crlf ? out.replace(/\n/g, "\r\n") : out;
     });
     if (scroll != null) for (const delay of [0, 100, 300]) setTimeout(() => preview.applyScroll(scroll), delay);
+    montrerCategorie(view, emoji);
   }
 };
+
+// Filtre des catégories (filtres.js) placé sur celle de l'examen ajouté
+function montrerCategorie(view, emoji) {
+  if (emoji && view.file) window.dispatchEvent(new CustomEvent("outils-hospit-examen-ajoute", { detail: { path: view.file.path, emoji } }));
+}
 
 // ---------- Colonne « Examen » : une ligne par examen, l'émoji de la catégorie fusionné sur ses lignes (« ^ ») ----------
 
@@ -1617,7 +1625,7 @@ function addExamToTable(lines, rowLine, name, emojiCible = null) {
     added.cells[1] = label;
     rows.splice(last + 1, 0, added);
   }
-  return { start, end, tableLines: rows.map(joinRow) };
+  return { start, end, tableLines: rows.map(joinRow), emoji };
 }
 
 function addPickersToExamRows(source) {
@@ -2645,6 +2653,23 @@ module.exports = class ExamFiltresPlugin extends Plugin {
   onload() {
     this.decharge = false; // passe à true au déchargement : les observateurs de tableaux s'arrêtent
     this.choix = new Map(); // chemin de la note -> catégorie choisie ("" = tout)
+    // Examen ajouté par le bouton + (examens.js) : le filtre passe sur sa catégorie, sinon il restait sur une autre
+    // et l'examen ajouté (ou la catégorie créée, ☣️ pour des hémocultures) n'apparaissait pas
+    this.appliquers = new Map(); // tableau des examens -> { path, apply }
+    this.registerDomEvent(window, "outils-hospit-examen-ajoute", (e) => {
+      const { path, emoji } = e.detail || {};
+      const cat = (emoji || "").replace(/️/g, "").trim();
+      if (!path || !cat) return;
+      this.choix.set(path, cat);
+      const reappliquer = () => {
+        for (const [table, a] of this.appliquers) {
+          if (!table.isConnected) this.appliquers.delete(table);
+          else if (a.path === path) a.apply();
+        }
+      };
+      reappliquer();
+      for (const delai of [100, 400]) setTimeout(reappliquer, delai); // tableau redessiné après l'écriture
+    });
     // Tableau des jours : position de défilement par note, gardée pendant que la note est ouverte
     // (le tableau redessiné au clic dans une case ne repart pas en bas) ; oubliée à la réouverture : retour en bas
     this.posJours = new Map();
@@ -3087,6 +3112,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
       if (this.visibilite) this.visibilite.unobserve(table);
     };
     this.mesures.set(table, measure);
+    this.appliquers.set(table, { path, apply });
     // Émojis en image : leur largeur n'est connue qu'une fois chargés, la colonne Examen est remesurée à ce moment
     table.addEventListener("load", () => elargirLabels(table), true);
     setTimeout(() => table.isConnected && elargirLabels(table), 800);
