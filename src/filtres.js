@@ -407,6 +407,14 @@ module.exports = class ExamFiltresPlugin extends Plugin {
           const max = Math.max(0, table.clientHeight - (entete ? entete.offsetHeight : 0));
           const dec = Math.round(Math.min(Math.max(0, haut - t.top), max)) + "px";
           if (table.style.getPropertyValue("--entete-decalage") !== dec) table.style.setProperty("--entete-decalage", dec);
+          // Mode modification : la colonne Examen (et la case émoji) ne peut pas y être collante (le cadre qui défile
+          // de gauche à droite est autour du tableau) ; elle est décalée du défilement horizontal, voir filtres.css
+          if (table.classList.contains("exam-filtrable") && table.closest(".markdown-source-view")) {
+            let x = table.scrollLeft;
+            for (let el = table.parentElement; el && !el.matches(".cm-scroller, .workspace-leaf"); el = el.parentElement) x += el.scrollLeft;
+            const v = Math.round(x) + "px";
+            if (table.style.getPropertyValue("--exam-defile-x") !== v) table.style.setProperty("--exam-defile-x", v);
+          }
         }
         // Boutons de catégorie au-dessus du tableau des examens : en mode modification c'est un cadre autour du tableau
         // (et des boutons) qui défile de gauche à droite, les boutons partaient avec les colonnes. On les décale

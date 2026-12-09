@@ -58,9 +58,11 @@ table.exam-filtrable thead th.exam-filtre-fixe {
 .markdown-reading-view table.exam-filtrable td.exam-filtre-fixe:not(.exam-filtre-label) button {
   pointer-events: auto;
 }
-/* Mode modification : le tableau n'y est pas le cadre qui défile, le décalage poussait la case Examen sur la 1re date */
+/* Mode modification : le tableau n'y est pas le cadre qui défile, le décalage poussait la case Examen sur la 1re date.
+   Les cases fixes y sont décalées par le plugin du défilement horizontal du cadre (--exam-defile-x) */
 .markdown-source-view table.exam-filtrable .exam-filtre-fixe {
   left: auto !important;
+  transform: translateX(var(--exam-defile-x, 0px));
 }
 
 /* Tableau des jours (1re colonne « Date », repéré par le plugin) : colonnes de même largeur, ligne d'en-tête et colonne des dates figées */
