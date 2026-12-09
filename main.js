@@ -2438,7 +2438,7 @@ const UNITS = {
   asat: "UI/L", alat: "UI/L", ggt: "UI/L", pal: "UI/L", lipase: "UI/L", ldh: "UI/L", cpk: "UI/L",
   bilirubine: "µmol/L", "bilirubine totale": "µmol/L", "bilirubine libre": "µmol/L", "bilirubine conjuguée": "µmol/L",
   ferritine: "µg/L", fer: "µmol/L", transferrine: "g/L", cst: "%", haptoglobine: "g/L",
-  b9: "ng/mL", "folates": "ng/mL", b12: "pmol/L", "vitamine d": "nmol/L", "25-oh vitamine d": "nmol/L",
+  b9: "ng/mL", "folates": "ng/mL", b12: "pmol/L", "vitamine d": "µg/L", "25-oh vitamine d": "µg/L",
   "glycémie": "g/L", hba1c: "%", "acide urique": "µmol/L", "uricémie": "µmol/L", lactates: "mmol/L",
   tsh: "mUI/L", t4: "pmol/L", "t4l": "pmol/L", psa: "ng/mL", igg: "g/L", iga: "g/L", igm: "g/L",
   "cll k": "mg/L", "cll l": "mg/L", "d-dimères": "ng/mL", "ddimères": "ng/mL", "cholestérol": "g/L", "triglycérides": "g/L", ldl: "g/L", hdl: "g/L",
@@ -3735,7 +3735,7 @@ const NORMES_DEFAUT = `Normes utilisées par le plugin Outils hospit pour colore
 | Acide urique / Uricémie | 150 | 420 | 140 | 340 | µmol/L |
 | B12 | 150 | 650 |  |  | pmol/L |
 | B9 / Folates | 4 | |  |  | ng/mL |
-| Vitamine D / 25-OH vitamine D | 75 | |  |  | nmol/L |
+| Vitamine D / 25-OH vitamine D | 30 | 60 |  |  | µg/L |
 | TSH | 0.4 | 4 |  |  | mUI/L |
 | T4L / T4 | 12 | 22 |  |  | pmol/L |
 | BNP | | 100 |  |  | ng/L |

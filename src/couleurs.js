@@ -70,7 +70,7 @@ const NORMES_DEFAUT = `Normes utilisées par le plugin Outils hospit pour colore
 | Acide urique / Uricémie | 150 | 420 | 140 | 340 | µmol/L |
 | B12 | 150 | 650 |  |  | pmol/L |
 | B9 / Folates | 4 | |  |  | ng/mL |
-| Vitamine D / 25-OH vitamine D | 75 | |  |  | nmol/L |
+| Vitamine D / 25-OH vitamine D | 30 | 60 |  |  | µg/L |
 | TSH | 0.4 | 4 |  |  | mUI/L |
 | T4L / T4 | 12 | 22 |  |  | pmol/L |
 | BNP | | 100 |  |  | ng/L |
