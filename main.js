@@ -1422,7 +1422,18 @@ module.exports = class ExamEmojiPickerPlugin extends Plugin {
       return;
     }
     const title = label ? `${stripVariation(emoji)} ${label}` : "Tous les examens";
-    new ExamNameModal(this.app, this.examsFor(label), title, (name) => this.insertExam(target, name), this.examsFor(null)).open();
+    // Examen d'une autre catégorie (Hémocultures choisies depuis le + de 🧪, ou depuis la ligne vide) : rangé dans
+    // sa propre catégorie, créée au besoin ; il partait sinon dans la catégorie de la ligne cliquée
+    const choisir = (name) => {
+      let cible = null;
+      if (!(label && this.examsFor(label).includes(name))) {
+        const cat = EXAM_EMOJIS.find(([, l]) => this.examsFor(l).includes(name));
+        if (cat) cible = cat[0];
+      }
+      this.insertExam(target, name, cible);
+      if (cible) new Notice(`${name} ajouté dans ${stripVariation(cible)} ${labelOfEmoji(cible)}`);
+    };
+    new ExamNameModal(this.app, this.examsFor(label), title, choisir, this.examsFor(null)).open();
   }
 
   // Ligne de la note qui correspond au bouton cliqué
@@ -1484,12 +1495,12 @@ module.exports = class ExamEmojiPickerPlugin extends Plugin {
     return memes.length === 1 ? { view, line: memes[0], live: false } : null;
   }
 
-  async insertExam(target, name) {
+  async insertExam(target, name, cible = null) {
     const { view, line } = target;
     if (view.getMode() === "source" && view.editor.cm) {
       const cm = view.editor.cm;
       const lines = cm.state.doc.toString().split("\n");
-      const result = addExamToTable(lines, line, name);
+      const result = addExamToTable(lines, line, name, cible);
       if (!result) return;
       // Seul le tableau est réécrit, sans déplacer l'écran ni le curseur
       const top = cm.scrollDOM.scrollTop;
@@ -1511,7 +1522,7 @@ module.exports = class ExamEmojiPickerPlugin extends Plugin {
     await this.app.vault.process(view.file, (data) => {
       const crlf = data.includes("\r\n");
       const lines = data.replace(/\r\n/g, "\n").split("\n");
-      const result = addExamToTable(lines, line, name);
+      const result = addExamToTable(lines, line, name, cible);
       if (!result) return data;
       lines.splice(result.start, result.end - result.start, ...result.tableLines);
       const out = lines.join("\n");
@@ -1542,8 +1553,10 @@ function splitRow(line) {
 const joinRow = (row) => row.prefix + "| " + row.cells.join(" | ") + " " + row.trail.trimEnd();
 
 // Ajoute l'examen sous la catégorie de la ligne `rowLine` ; crée la colonne Examen si elle n'existe pas.
-// Renvoie les nouvelles lignes du tableau et sa position (start inclus, end exclu) dans la note
-function addExamToTable(lines, rowLine, name) {
+// Renvoie les nouvelles lignes du tableau et sa position (start inclus, end exclu) dans la note.
+// emojiCible : examen d'une autre catégorie, rangé sous la ligne qui porte cet émoji ; sans elle, la première ligne
+// vide (bouton sans émoji, sans examen) reçoit l'émoji, sinon une ligne est ajoutée en bas du tableau
+function addExamToTable(lines, rowLine, name, emojiCible = null) {
   if (!TABLE_LINE.test(lines[rowLine] || "")) return null;
   let start = rowLine;
   while (start > 0 && TABLE_LINE.test(lines[start - 1])) start--;
@@ -1560,6 +1573,27 @@ function addExamToTable(lines, rowLine, name) {
   }
   const width = rows[0].cells.length;
   for (const r of rows) while (r.cells.length < width) r.cells.push(r === rows[1] ? "---" : "");
+
+  if (emojiCible) {
+    const bouton = (r) => r.cells[0].match(EXAM_BUTTON_PATTERN);
+    const html = `<button class="exam-emoji-inline-picker" data-exam-emoji-picker>${emojiCible}</button>`;
+    let k = rows.findIndex((r, i) => i >= 2 && bouton(r) && stripVariation(bouton(r)[1]) === stripVariation(emojiCible));
+    if (k < 0) {
+      k = rows.findIndex((r, i) => i >= 2 && bouton(r) && !stripVariation(bouton(r)[1]) && r.cells.slice(1).every((c) => !c));
+      if (k >= 0) {
+        // Ligne vide employée : une autre est remise en bas, pour créer plus tard une catégorie à la main
+        const vide = { prefix: rows[k].prefix, cells: [...rows[k].cells], trail: rows[k].trail };
+        rows[k].cells[0] = rows[k].cells[0].replace(EXAM_BUTTON_PATTERN, html);
+        rows.push(vide);
+      } else {
+        const added = { prefix: rows[rows.length - 1].prefix, cells: Array(width).fill(""), trail: "|" };
+        added.cells[0] = html;
+        rows.push(added);
+        k = rows.length - 1;
+      }
+    }
+    row = k;
+  }
 
   // Lignes de la catégorie : la ligne de l'émoji puis celles fusionnées avec elle (« ^ »)
   let last = row;
