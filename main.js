@@ -3996,6 +3996,15 @@ module.exports = class CrEmojisPlugin extends Plugin {
       if (!(f instanceof TFile)) return;
       for (const [k, nom] of Object.entries(NOTES)) if (f.basename === nom) delete this.regles[k];
     }));
+    // Heure de la dernière saisie faite dans ce PC (frappe, collage, dépôt), fenêtres détachées comprises :
+    // c'est elle, et non le focus de la fenêtre, qui distingue une modification locale d'une arrivée par Sync.
+    // Avec le focus, un CR collé puis un retour aussitôt vers le logiciel du dossier restait sans émoji
+    this.saisie = 0;
+    const ecouter = (doc) => {
+      for (const ev of ["beforeinput", "keydown", "paste", "drop"]) this.registerDomEvent(doc, ev, () => { this.saisie = Date.now(); }, true);
+    };
+    ecouter(document);
+    this.registerEvent(this.app.workspace.on("window-open", (win) => ecouter(win.doc)));
     this.registerEvent(this.app.workspace.on("editor-change", (editor) => {
       clearTimeout(this.minuteur);
       this.minuteur = setTimeout(() => this.completer(editor).catch((e) => console.error("Outils hospit, émojis automatiques", e)), ATTENTE);
@@ -4016,9 +4025,9 @@ module.exports = class CrEmojisPlugin extends Plugin {
 
   async completer(editor) {
     // Pas pendant un passage précédent (règles en cours de lecture : le même émoji serait ajouté deux fois),
-    // ni dans une fenêtre en arrière-plan : une note modifiée sur un autre PC et arrivée par Sync y recevrait
+    // ni sans saisie locale récente : une note modifiée sur un autre PC et arrivée par Sync y recevrait
     // aussi l'émoji, et les deux ajouts se cumuleraient
-    if (this.enCours || !document.hasFocus()) return;
+    if (this.enCours || Date.now() - this.saisie > ATTENTE + 2000) return;
     this.enCours = true;
     try {
       const n = editor.lineCount();
