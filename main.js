@@ -2444,7 +2444,7 @@ const UNITS = {
   "cll k": "mg/L", "cll l": "mg/L", "d-dimères": "ng/mL", "ddimères": "ng/mL", "cholestérol": "g/L", "triglycérides": "g/L", ldl: "g/L", hdl: "g/L",
   hb: "g/dL", "hémoglobine": "g/dL", vgm: "fL", tcmh: "pg", ccmh: "g/dL", ht: "%", "hématocrite": "%",
   gb: "G/L", leucocytes: "G/L", pnn: "G/L", "neutrophiles": "G/L", lymphocytes: "G/L", monocytes: "G/L",
-  "éosinophiles": "G/L", "basophiles": "G/L", "réticulocytes": "G/L", plaquettes: "G/L",
+  "éosinophiles": "G/L", "basophiles": "G/L", pne: "G/L", pnb: "G/L", "réticulocytes": "G/L", plaquettes: "G/L",
   tp: "%", fii: "%", fv: "%", fvii: "%", fx: "%", "fibrinogène": "g/L", inr: "", tca: "",
 };
 const unitOf = (name) => UNITS[name.toLowerCase().trim()] || "";
@@ -3688,8 +3688,8 @@ const NORMES_DEFAUT = `Normes utilisées par le plugin Outils hospit pour colore
 | PNN / Neutrophiles | 1.5 | 7 |  |  | G/L |
 | Lymphocytes | 1 | 4 |  |  | G/L |
 | Monocytes | 0.2 | 1 |  |  | G/L |
-| Éosinophiles | | 0.5 |  |  | G/L |
-| Basophiles | | 0.1 |  |  | G/L |
+| Éosinophiles / PNE | | 0.5 |  |  | G/L |
+| Basophiles / PNB | | 0.1 |  |  | G/L |
 | Plaquettes | 150 | 400 |  |  | G/L |
 | VGM | 80 | 100 |  |  | fL |
 | TCMH | 27 | 32 |  |  | pg |

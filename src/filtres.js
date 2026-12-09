@@ -178,7 +178,7 @@ const UNITS = {
   "cll k": "mg/L", "cll l": "mg/L", "d-dimères": "ng/mL", "ddimères": "ng/mL", "cholestérol": "g/L", "triglycérides": "g/L", ldl: "g/L", hdl: "g/L",
   hb: "g/dL", "hémoglobine": "g/dL", vgm: "fL", tcmh: "pg", ccmh: "g/dL", ht: "%", "hématocrite": "%",
   gb: "G/L", leucocytes: "G/L", pnn: "G/L", "neutrophiles": "G/L", lymphocytes: "G/L", monocytes: "G/L",
-  "éosinophiles": "G/L", "basophiles": "G/L", "réticulocytes": "G/L", plaquettes: "G/L",
+  "éosinophiles": "G/L", "basophiles": "G/L", pne: "G/L", pnb: "G/L", "réticulocytes": "G/L", plaquettes: "G/L",
   tp: "%", fii: "%", fv: "%", fvii: "%", fx: "%", "fibrinogène": "g/L", inr: "", tca: "",
 };
 const unitOf = (name) => UNITS[name.toLowerCase().trim()] || "";

@@ -23,8 +23,8 @@ const NORMES_DEFAUT = `Normes utilisées par le plugin Outils hospit pour colore
 | PNN / Neutrophiles | 1.5 | 7 |  |  | G/L |
 | Lymphocytes | 1 | 4 |  |  | G/L |
 | Monocytes | 0.2 | 1 |  |  | G/L |
-| Éosinophiles | | 0.5 |  |  | G/L |
-| Basophiles | | 0.1 |  |  | G/L |
+| Éosinophiles / PNE | | 0.5 |  |  | G/L |
+| Basophiles / PNB | | 0.1 |  |  | G/L |
 | Plaquettes | 150 | 400 |  |  | G/L |
 | VGM | 80 | 100 |  |  | fL |
 | TCMH | 27 | 32 |  |  | pg |
