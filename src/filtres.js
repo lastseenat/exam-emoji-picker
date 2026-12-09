@@ -81,6 +81,41 @@ function markLabelCells(table) {
   const first = headCells[0];
   const left = examIdx > 0 && first ? first.getBoundingClientRect().width : 0;
   table.style.setProperty("--exam-filtre-gauche", left + "px");
+  elargirLabels(table);
+}
+
+// Mode modification : la colonne Examen ne comptait pas l'émoji affiché en image (PC du travail) et le nom débordait
+// sur les dates. On mesure le texte et les images de chaque nom affiché, et on élargit la colonne d'autant (jamais réduite)
+function elargirLabels(table) {
+  if (!table.closest(".markdown-source-view")) return;
+  const cells = [...table.querySelectorAll(".exam-filtre-label")].filter((c) => c.offsetParent);
+  const tete = cells.find((c) => c.tagName === "TH") || cells[0];
+  if (!tete) return;
+  let besoin = 0;
+  for (const c of cells) {
+    const interieur = c.querySelector(".table-cell-wrapper") || c;
+    const st = getComputedStyle(interieur);
+    const marges = (parseFloat(st.paddingLeft) || 0) + (parseFloat(st.paddingRight) || 0);
+    let gauche = Infinity, droite = 0;
+    const tw = document.createTreeWalker(c, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    for (let n = tw.nextNode(); n; n = tw.nextNode()) {
+      if (n.nodeType === 1 && n.tagName !== "IMG") continue;
+      let r;
+      if (n.nodeType === 3) {
+        if (!n.textContent.trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(n);
+        r = range.getBoundingClientRect();
+      } else r = n.getBoundingClientRect();
+      if (r.width) {
+        gauche = Math.min(gauche, r.left);
+        droite = Math.max(droite, r.right);
+      }
+    }
+    // Largeur du nom lui-même + marges intérieures : ne dépend pas de l'alignement (en-tête centré)
+    if (droite) besoin = Math.max(besoin, droite - gauche + marges);
+  }
+  if (besoin > tete.getBoundingClientRect().width + 1) tete.style.minWidth = Math.ceil(besoin) + "px";
 }
 
 // ---------- Boutons Copier dans les tableaux ----------
@@ -794,6 +829,9 @@ module.exports = class ExamFiltresPlugin extends Plugin {
       if (this.visibilite) this.visibilite.unobserve(table);
     };
     this.mesures.set(table, measure);
+    // Émojis en image : leur largeur n'est connue qu'une fois chargés, la colonne Examen est remesurée à ce moment
+    table.addEventListener("load", () => elargirLabels(table), true);
+    setTimeout(() => table.isConnected && elargirLabels(table), 800);
     apply();
     measure();
     if (!table.dataset[MESURE] && this.visibilite) this.visibilite.observe(table);
