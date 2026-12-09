@@ -4,6 +4,12 @@
   flex-wrap: wrap;
   gap: 0.35rem;
   margin: 0.3rem 0 0.4rem;
+  /* Largeur des seuls boutons : décalée vers la droite par le plugin (défilement horizontal), une barre aussi large
+     que le tableau élargirait la zone à faire défiler et le cadre pourrait défiler sans fin */
+  width: fit-content;
+  max-width: 100%;
+  position: relative;
+  z-index: 4;
 }
 .exam-filtre-bouton {
   padding: 0.15rem 0.7rem;

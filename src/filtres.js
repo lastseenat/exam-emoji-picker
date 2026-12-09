@@ -408,6 +408,15 @@ module.exports = class ExamFiltresPlugin extends Plugin {
           const dec = Math.round(Math.min(Math.max(0, haut - t.top), max)) + "px";
           if (table.style.getPropertyValue("--entete-decalage") !== dec) table.style.setProperty("--entete-decalage", dec);
         }
+        // Boutons de catégorie au-dessus du tableau des examens : en mode modification c'est un cadre autour du tableau
+        // (et des boutons) qui défile de gauche à droite, les boutons partaient avec les colonnes. On les décale
+        // du défilement horizontal de ces cadres, jusqu'à la note elle-même (non comprise)
+        for (const bar of this.app.workspace.containerEl.querySelectorAll(".exam-filtre-barre")) {
+          let x = 0;
+          for (let el = bar.parentElement; el && !el.matches(".cm-scroller, .markdown-preview-view, .workspace-leaf"); el = el.parentElement) x += el.scrollLeft;
+          const v = x ? "translateX(" + Math.round(x) + "px)" : "";
+          if (bar.style.transform !== v) bar.style.transform = v;
+        }
       });
     };
     this.registerDomEvent(document, "scroll", suivreNote, { capture: true, passive: true });
