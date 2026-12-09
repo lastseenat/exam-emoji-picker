@@ -2973,7 +2973,13 @@ module.exports = class ExamFiltresPlugin extends Plugin {
           apply();
         });
       }
-      for (const { tr, cat } of rows) tr.style.display = !chosen || cat === chosen ? "" : "none";
+      // Première ligne vide (bouton émoji sans émoji) toujours affichée : c'est par elle qu'on crée une nouvelle catégorie
+      // (☣️ pour des hémocultures) ; cachée avec les autres, aucune catégorie ne pouvait plus être ajoutée
+      const vide = rows.find(({ tr, cat }) => {
+        const b = !cat && tr.querySelector("button.exam-emoji-inline-picker");
+        return b && !texteDe(b).trim();
+      });
+      for (const r of rows) r.tr.style.display = !chosen || r.cat === chosen || r === vide ? "" : "none";
       markLabelCells(table);
     };
     // Un tableau caché (l'autre mode de la note, onglet en arrière-plan) mesure 0 : on attend qu'il soit affiché
