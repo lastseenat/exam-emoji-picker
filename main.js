@@ -2097,6 +2097,69 @@ const MERGE_ICON = pickIcon(["table-cells-merge", "combine", "merge"]);
 const SPLIT_ICON = pickIcon(["table-cells-split", "split", "scissors"]);
 const BUTTON_CLS = "struck-rows-first-button";
 
+// Texte affiché d'une case (espaces retirés) et place de la sélection de la souris dans ce texte ; null si elle est ailleurs
+function selectionVisible(el) {
+  const sel = el.ownerDocument.defaultView.getSelection();
+  if (!sel || !sel.rangeCount || !el.contains(sel.anchorNode) || !el.contains(sel.focusNode)) return null;
+  const doc = el.ownerDocument;
+  let texte = "";
+  let ancre = 0;
+  let tete = 0;
+  const tw = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  for (let n = tw.nextNode(); n; n = tw.nextNode()) {
+    if (n.parentElement.closest("button, .jour-semaine, .pastille, .pastille-fantome, .table-row-drag-handle, .table-col-drag-handle")) continue;
+    // Nombre de caractères de ce morceau placés avant un bout de la sélection
+    const avant = (noeud, pos) => {
+      let k = 0;
+      if (noeud === n) k = pos;
+      else {
+        const r = doc.createRange();
+        r.setStart(noeud, pos);
+        if (r.comparePoint(n, 0) < 0) k = n.data.length;
+      }
+      return n.data.slice(0, k).replace(/\s/g, "").length;
+    };
+    ancre += avant(sel.anchorNode, sel.anchorOffset);
+    tete += avant(sel.focusNode, sel.focusOffset);
+    texte += n.data.replace(/\s/g, "");
+  }
+  return { texte, ancre, tete, vide: sel.isCollapsed };
+}
+// La même sélection dans le texte écrit de la case (balises et marques de mise en forme ignorées) ; null si les deux
+// textes ne se correspondent pas (émoji en image, lien…)
+function placeDansSource(choix, source) {
+  if (choix.vide) return null;
+  const masque = source.replace(/<[^>]*>|~~|\*\*|==|__/g, (m) => " ".repeat(m.length));
+  const places = [];
+  for (let i = 0; i < masque.length; i++) if (!/\s/.test(masque[i])) places.push(i);
+  if (!places.length || places.map((i) => masque[i]).join("") !== choix.texte) return null;
+  const [a, b] = [choix.ancre, choix.tete].sort((x, y) => x - y);
+  if (a >= b) return null;
+  const debut = places[a];
+  const fin = places[b - 1] + 1;
+  return choix.ancre < choix.tete ? { ancre: debut, tete: fin } : { ancre: fin, tete: debut };
+}
+
+// Case d'un tableau d'Obsidian (rows : lignes de { el }) au point (x, y) : celle qui est affichée à cet endroit (en-tête
+// figé et cases fusionnées compris), sinon la plus proche parmi les cases visibles. null si aucune n'est visible
+function caseProche(rows, x, y) {
+  const cases = rows.flatMap((r) => [...r]).filter((c) => c.el && c.el.offsetParent);
+  if (!cases.length) return null;
+  const sous = cases[0].el.ownerDocument.elementFromPoint(x, y);
+  const td = sous && sous.closest("td, th");
+  const directe = td && cases.find((c) => c.el === td);
+  if (directe) return directe;
+  const ecart = (v, a, b) => (v < a ? a - v : v > b ? v - b : 0);
+  let mieux = null;
+  for (const c of cases) {
+    const r = c.el.getBoundingClientRect();
+    const dy = ecart(y, r.top, r.bottom);
+    const dx = ecart(x, r.left, r.right);
+    if (!mieux || dy < mieux.dy || (dy === mieux.dy && dx < mieux.dx)) mieux = { c, dx, dy };
+  }
+  return mieux.c;
+}
+
 module.exports = class StruckRowsFirstPlugin extends Plugin {
   async onload() {
     this.constructor.instance = this; // appelé par les boutons des titres (titres.js)
@@ -2156,6 +2219,9 @@ module.exports = class StruckRowsFirstPlugin extends Plugin {
     for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "dblclick", "touchstart"]) {
       this.registerDomEvent(window, type, (event) => this.interceptClick(event), { capture: true });
     }
+
+    // Avant qu'Obsidian traite le clic : voir corrigerCaseProche
+    this.registerDomEvent(window, "pointerdown", (event) => this.corrigerCaseProche(event), { capture: true });
 
     // Clic droit sur une sélection de cases : Fusionner / Défusionner, ajoutés au menu d'Obsidian.
     // Après Obsidian (phase de remontée) : s'il voit le menu déjà créé, il n'y met plus ses propres entrées
@@ -2253,6 +2319,56 @@ module.exports = class StruckRowsFirstPlugin extends Plugin {
         });
       });
     }
+  }
+
+  // ---------- Sélection de texte à la souris ----------
+
+  // Obsidian cherche la case sous la souris en s'arrêtant à la première ligne masquée (traitement arrêté, catégorie
+  // d'examens filtrée) et retombe sur l'en-tête : sélectionner du texte prenait toute la colonne. Sa recherche est
+  // remplacée, pour tous les tableaux, au premier clic dans l'un d'eux.
+  corrigerCaseProche(event) {
+    if (this.caseProcheCorrigee) return;
+    const el = event.target instanceof Element && event.target.closest(".cm-table-widget");
+    const tuile = el && (el.cmTile || el.cmView);
+    const proto = tuile && tuile.widget && Object.getPrototypeOf(tuile.widget);
+    if (!proto || !Object.prototype.hasOwnProperty.call(proto, "getClosestCell")) return;
+    const origine = proto.getClosestCell;
+    const remplacant = function (x, y) {
+      return caseProche(this.rows, x, y) || origine.call(this, x, y);
+    };
+    proto.getClosestCell = remplacant;
+    this.caseProcheCorrigee = true;
+    this.register(() => {
+      if (proto.getClosestCell === remplacant) proto.getClosestCell = origine;
+    });
+
+    // Au relâchement, la case passe en édition et Obsidian y replace la sélection d'après la position à l'écran. Dans un
+    // tableau qui défile dans son cadre, la case vient de bouger et de changer de largeur : un autre texte était pris.
+    // La case est remise à sa place, et la sélection retrouvée par son texte (par la position si le texte diffère)
+    const focus = proto.setCellFocus;
+    if (typeof focus !== "function") return;
+    const focusCale = function (ligne, col, choisir) {
+      const c = this.rows[ligne] && this.rows[ligne][col];
+      if (!choisir || !c || !c.el || !c.el.isConnected || c.el.querySelector(".cm-editor")) return focus.call(this, ligne, col, choisir);
+      const avant = c.el.getBoundingClientRect();
+      const choix = selectionVisible(c.el);
+      return focus.call(this, ligne, col, (cm) => {
+        const td = cm.dom.closest("td, th");
+        const table = td && td.closest("table");
+        if (table && table.isConnected) {
+          const r = td.getBoundingClientRect();
+          if (Math.abs(r.top - avant.top) > 1) table.scrollTop += r.top - avant.top;
+          if (Math.abs(r.left - avant.left) > 1) table.scrollLeft += r.left - avant.left;
+        }
+        const parPosition = choisir(cm);
+        const parTexte = choix && placeDansSource(choix, cm.state.doc.toString());
+        return parTexte ? parPosition.constructor.single(parTexte.ancre, parTexte.tete) : parPosition;
+      });
+    };
+    proto.setCellFocus = focusCale;
+    this.register(() => {
+      if (proto.setCellFocus === focusCale) proto.setCellFocus = focus;
+    });
   }
 
   // ---------- Fusion de cases ----------
@@ -2629,10 +2745,20 @@ function withUnit(v, unit) {
   return m[1] + " " + unit + m[2];
 }
 
+// En-tête du tableau des jours d'hospitalisation : « Date » puis les plans. « Date | Heure » est un relevé de constantes
+const enteteJours = (cases) => cases.length > 0 && dateOf(cases[0]) === "Date" && !/^heures?$/i.test(dateOf(cases[1] || ""));
+
 // rang : quand plusieurs lignes portent la même date (jour et soir), 0 pour la première, 1 pour la suivante…
+// Plusieurs tableaux de jours dans la note : le premier qui a cette date
 function dayText(ls, date, rang = 0) {
-  const h = ls.findIndex((l) => /^\s*\|/.test(l) && dateOf(mdCells(l)[0]) === "Date");
-  if (h < 0) return "";
+  for (let h = 0; h < ls.length; h++) {
+    if (!/^\s*\|/.test(ls[h]) || !enteteJours(mdCells(ls[h]))) continue;
+    const texte = texteDuJour(ls, h, date, rang);
+    if (texte) return texte;
+  }
+  return "";
+}
+function texteDuJour(ls, h, date, rang) {
   const head = mdCells(ls[h]).map(label);
   let vues = 0;
   for (let i = h + 1; i < ls.length && /^\s*\|/.test(ls[i]); i++) {
@@ -2653,7 +2779,7 @@ function dayText(ls, date, rang = 0) {
         const v = plain(c[j], "\n"); // retours à la ligne de la case gardés
         if (!v) return;
         // En-tête déjà rédigé « Sur le plan des vertiges » : on ne rajoute pas « Sur le plan »
-        const n = name.replace(/^sur le plan\s+/i, "");
+        const n = name.replace(/^sur\s*le plan\s+/i, "");
         // Colonne « Autre » / « Autres » : son nom seul, « Sur le plan autre » ne veut rien dire
         if (/^autres?$/i.test(n.trim())) return void parts.push(upperFirst(n.trim()) + " : " + lowerFirst(v));
         parts.push(n ? "Sur le plan " + (PLAN[n.toLowerCase()] || lowerFirst(n)) + " : " + lowerFirst(v) : upperFirst(v));
@@ -3079,7 +3205,9 @@ module.exports = class ExamFiltresPlugin extends Plugin {
     const head = enteteDe(table);
     if (!head) return;
     const headCells = [...head.children];
-    if (headCells.length && dateOf(headCells[0].textContent) === "Date") {
+    const jours = enteteJours(headCells.map((c) => c.textContent));
+    if (!jours) table.classList.remove("tableau-jours");
+    if (jours) {
       table.classList.add("tableau-jours");
       table.classList.remove("tableau-long"); // marqué « long » quand ses cases étaient encore vides (Sheets Extended 1.x)
       this.positionJours(table, path);

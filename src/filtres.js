@@ -190,10 +190,20 @@ function withUnit(v, unit) {
   return m[1] + " " + unit + m[2];
 }
 
+// En-tête du tableau des jours d'hospitalisation : « Date » puis les plans. « Date | Heure » est un relevé de constantes
+const enteteJours = (cases) => cases.length > 0 && dateOf(cases[0]) === "Date" && !/^heures?$/i.test(dateOf(cases[1] || ""));
+
 // rang : quand plusieurs lignes portent la même date (jour et soir), 0 pour la première, 1 pour la suivante…
+// Plusieurs tableaux de jours dans la note : le premier qui a cette date
 function dayText(ls, date, rang = 0) {
-  const h = ls.findIndex((l) => /^\s*\|/.test(l) && dateOf(mdCells(l)[0]) === "Date");
-  if (h < 0) return "";
+  for (let h = 0; h < ls.length; h++) {
+    if (!/^\s*\|/.test(ls[h]) || !enteteJours(mdCells(ls[h]))) continue;
+    const texte = texteDuJour(ls, h, date, rang);
+    if (texte) return texte;
+  }
+  return "";
+}
+function texteDuJour(ls, h, date, rang) {
   const head = mdCells(ls[h]).map(label);
   let vues = 0;
   for (let i = h + 1; i < ls.length && /^\s*\|/.test(ls[i]); i++) {
@@ -214,7 +224,7 @@ function dayText(ls, date, rang = 0) {
         const v = plain(c[j], "\n"); // retours à la ligne de la case gardés
         if (!v) return;
         // En-tête déjà rédigé « Sur le plan des vertiges » : on ne rajoute pas « Sur le plan »
-        const n = name.replace(/^sur le plan\s+/i, "");
+        const n = name.replace(/^sur\s*le plan\s+/i, "");
         // Colonne « Autre » / « Autres » : son nom seul, « Sur le plan autre » ne veut rien dire
         if (/^autres?$/i.test(n.trim())) return void parts.push(upperFirst(n.trim()) + " : " + lowerFirst(v));
         parts.push(n ? "Sur le plan " + (PLAN[n.toLowerCase()] || lowerFirst(n)) + " : " + lowerFirst(v) : upperFirst(v));
@@ -640,7 +650,9 @@ module.exports = class ExamFiltresPlugin extends Plugin {
     const head = enteteDe(table);
     if (!head) return;
     const headCells = [...head.children];
-    if (headCells.length && dateOf(headCells[0].textContent) === "Date") {
+    const jours = enteteJours(headCells.map((c) => c.textContent));
+    if (!jours) table.classList.remove("tableau-jours");
+    if (jours) {
       table.classList.add("tableau-jours");
       table.classList.remove("tableau-long"); // marqué « long » quand ses cases étaient encore vides (Sheets Extended 1.x)
       this.positionJours(table, path);
