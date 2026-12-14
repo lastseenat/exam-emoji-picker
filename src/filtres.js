@@ -175,7 +175,7 @@ const UNITS = {
   b9: "ng/mL", "folates": "ng/mL", b12: "pmol/L", "vitamine d": "µg/L", "25-oh vitamine d": "µg/L",
   "glycémie": "g/L", hba1c: "%", "acide urique": "µmol/L", "uricémie": "µmol/L", lactates: "mmol/L",
   tsh: "mUI/L", t4: "pmol/L", "t4l": "pmol/L", psa: "ng/mL", igg: "g/L", iga: "g/L", igm: "g/L",
-  "cll k": "mg/L", "cll l": "mg/L", "d-dimères": "ng/mL", "ddimères": "ng/mL", "cholestérol": "g/L", "triglycérides": "g/L", ldl: "g/L", hdl: "g/L",
+  "cll k": "mg/L", "cll l": "mg/L", "d-dimères": "ng/mL", "ddimères": "ng/mL", "cholestérol": "g/L", "cholestérol total": "g/L", "cholestérol non-hdl": "g/L", "triglycérides": "g/L", ldl: "g/L", hdl: "g/L",
   hb: "g/dL", "hémoglobine": "g/dL", vgm: "fL", tcmh: "pg", ccmh: "g/dL", ht: "%", "hématocrite": "%",
   gb: "G/L", leucocytes: "G/L", pnn: "G/L", "neutrophiles": "G/L", lymphocytes: "G/L", monocytes: "G/L",
   "éosinophiles": "G/L", "basophiles": "G/L", pne: "G/L", pnb: "G/L", "réticulocytes": "G/L", plaquettes: "G/L",
@@ -207,13 +207,16 @@ function dayText(ls, date, rang = 0) {
     head.forEach((name, j) => {
       if (!j || !c[j]) return;
       if (isCat(name)) {
-        const items = plain(c[j], "\n").split("\n").map((x, n) => (n ? lowerFirst(x) : upperFirst(x)));
-        if (items.length) cat = "CAT : " + items.join(" ; ").replace(/[.;]\s*$/, "") + ".";
+        // Un tiret par élément, à la ligne ; un élément seul reste sur la ligne de « CAT : »
+        const items = plain(c[j], "\n").split(/\n|\s;\s/).map((x) => upperFirst(x.replace(/^[-•]\s+/, "").replace(/[\s.;,]+$/, "").trim())).filter(Boolean);
+        if (items.length) cat = items.length > 1 ? "CAT :\n" + items.map((x) => "- " + x).join("\n") : "CAT : " + items[0] + ".";
       } else {
-        const v = plain(c[j]);
+        const v = plain(c[j], "\n"); // retours à la ligne de la case gardés
         if (!v) return;
         // En-tête déjà rédigé « Sur le plan des vertiges » : on ne rajoute pas « Sur le plan »
         const n = name.replace(/^sur le plan\s+/i, "");
+        // Colonne « Autre » / « Autres » : son nom seul, « Sur le plan autre » ne veut rien dire
+        if (/^autres?$/i.test(n.trim())) return void parts.push(upperFirst(n.trim()) + " : " + lowerFirst(v));
         parts.push(n ? "Sur le plan " + (PLAN[n.toLowerCase()] || lowerFirst(n)) + " : " + lowerFirst(v) : upperFirst(v));
       }
     });
@@ -327,6 +330,45 @@ function ajouterPartie(text, rang) {
   return ls.join(nl);
 }
 
+// ---------- Copie d'une case du tableau des antécédents ----------
+// Case de gauche : l'antécédent seul, sans émoji ni date. Case de droite : la date (écrite sous l'antécédent, après un <br>)
+// puis le détail : « Depuis 2017. Dysfonction VG sévère »
+const texteCopie = (s) =>
+  plain(s.replace(/<br\s*\/?>/gi, ", ").replace(/~~|\*/g, "")).replace(NO_EMOJI, "").replace(/\u200d/g, "").replace(/\s+/g, " ").replace(/^[,\s]+|[,\s]+$/g, "");
+function antecedentCase(ligne, droite) {
+  const c = mdCells(ligne);
+  const [nom, ...suite] = (c[0] || "").split(/<br\s*\/?>/i).map(texteCopie);
+  if (!droite) return nom || "";
+  const date = suite.filter(Boolean).map((d) => d.replace(/^\((.*)\)$/, "$1").trim()).join(", ");
+  const detail = c.slice(1).map(texteCopie).filter(Boolean).join(", ");
+  if (!date) return detail;
+  const debut = date[0].toUpperCase() + date.slice(1);
+  return detail ? debut + (/[.?!]$/.test(debut) ? " " : ". ") + detail : debut;
+}
+// Ligne de la note qui a le même texte que la ligne affichée (gauche, droite) ; à égalité, la plus proche de son rang
+function ligneAntecedent(ls, rang, gauche, droite, comparable) {
+  const h = ls.findIndex((l) => /^#{1,6}\s/.test(l.trim()) && /Antécédents/i.test(l));
+  if (h < 0) return "";
+  let best = null;
+  let n = -2; // en-tête et séparateur ne comptent pas : la 1re ligne du corps a le rang 0
+  for (let i = h + 1; i < ls.length && !/^#{1,6}\s/.test(ls[i].trim()); i++) {
+    if (!/^\s*\|/.test(ls[i])) continue;
+    const k = n++;
+    if (isMdSep(ls[i]) || isTitleLine(ls[i])) continue;
+    const c = mdCells(ls[i]);
+    if (comparable(c[0]) !== gauche || comparable(c[1]) !== droite) continue;
+    if (!best || Math.abs(k - rang) < Math.abs(best.k - rang)) best = { k, l: ls[i] };
+  }
+  return best ? best.l : "";
+}
+// Texte affiché d'une case, sans les boutons ajoutés par le module
+function texteSansBoutons(cell) {
+  if (!cell) return "";
+  const c = cell.cloneNode(true);
+  c.querySelectorAll("button, .pastille, .pastille-fantome, .table-row-drag-handle, .table-col-drag-handle").forEach((x) => x.remove());
+  return c.textContent || "";
+}
+
 // Nouvelle colonne de date à droite du tableau des examens (en-tête « jj/mm » du jour), ou null
 function ajouterColonne(text, date) {
   const nl = text.includes("\r\n") ? "\r\n" : "\n";
@@ -341,7 +383,7 @@ function ajouterColonne(text, date) {
   return ls.join(nl);
 }
 
-function copyButton(cell, build, app, path) {
+function copyButton(cell, build, app, path, fin = false) {
   if (cell.querySelector(":scope > .tableau-copier")) return;
   const btn = createEl("button", { cls: "tableau-copier clickable-icon", attr: { "aria-label": "Copier", type: "button" } });
   setIcon(btn, "copy");
@@ -380,10 +422,56 @@ function copyButton(cell, build, app, path) {
     setIcon(btn, "check");
     setTimeout(() => setIcon(btn, "copy"), 1500);
   });
-  cell.prepend(btn);
+  if (fin) cell.append(btn);
+  else cell.prepend(btn);
+}
+
+// Boutons d'affichage dans l'en-tête d'un tableau : état commun à toutes les notes, gardé sur ce PC, porté par une
+// classe du document (le tableau redessiné retrouve donc aussitôt le bon affichage)
+const BASCULES = {
+  copies: { cls: "atcd-copies-visibles", icones: ["copy", "copy-x"], noms: ["Afficher les boutons Copier", "Masquer les boutons Copier"] },
+  arretes: { cls: "traitements-arretes-masques", icones: ["eye", "eye-off"], noms: ["Masquer les traitements arrêtés", "Afficher les traitements arrêtés"] },
+};
+
+// Première case entièrement barrée : tout son texte (émoji compris) est dans un passage barré
+function caseBarree(cell) {
+  if (!cell) return false;
+  let barre = false;
+  const tw = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+  for (let n = tw.nextNode(); n; n = tw.nextNode()) {
+    if (!n.data.replace(INVISIBLES, "").trim() || n.parentElement.closest("button")) continue;
+    if (!n.parentElement.closest("del, s, strike, .cm-strikethrough")) return false;
+    barre = true;
+  }
+  return barre;
 }
 
 module.exports = class ExamFiltresPlugin extends Plugin {
+  // Bouton d'affichage (voir BASCULES), posé à droite d'un titre par titres.js
+  addBascule(cell, quoi) {
+    const b = BASCULES[quoi];
+    const cle = "outils-hospit-" + quoi;
+    const actif = () => this.app.loadLocalStorage(cle) === "1";
+    const montrer = (btn) => {
+      btn.ownerDocument.body.classList.toggle(b.cls, actif());
+      setIcon(btn, b.icones[actif() ? 1 : 0]);
+      btn.setAttribute("aria-label", b.noms[actif() ? 1 : 0]);
+    };
+    if (cell.querySelector(":scope > .tableau-bascule")) return;
+    const btn = createEl("button", { cls: "tableau-bascule clickable-icon", attr: { type: "button", "data-bascule": quoi } });
+    btn.addEventListener("mousedown", (e) => e.preventDefault());
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.app.saveLocalStorage(cle, actif() ? null : "1");
+      this.app.workspace.iterateAllLeaves((leaf) => {
+        if (leaf.view && leaf.view.containerEl) leaf.view.containerEl.querySelectorAll(`.tableau-bascule[data-bascule="${quoi}"]`).forEach(montrer);
+      });
+    });
+    cell.append(btn);
+    montrer(btn);
+  }
+
   onload() {
     this.decharge = false; // passe à true au déchargement : les observateurs de tableaux s'arrêtent
     this.choix = new Map(); // chemin de la note -> catégorie choisie ("" = tout)
@@ -500,7 +588,9 @@ module.exports = class ExamFiltresPlugin extends Plugin {
 
   onunload() {
     this.decharge = true;
-    document.querySelectorAll(".exam-filtre-barre, .tableau-copier").forEach((b) => b.remove());
+    document.querySelectorAll(".exam-filtre-barre, .tableau-copier, .tableau-bascule").forEach((b) => b.remove());
+    for (const b of Object.values(BASCULES)) document.body.classList.remove(b.cls);
+    document.querySelectorAll(".traitement-arrete").forEach((r) => r.classList.remove("traitement-arrete"));
     document.querySelectorAll("table.tableau-jours").forEach((t) => t.classList.remove("tableau-jours"));
     document.querySelectorAll("table.exam-filtrable").forEach((t) => {
       t.classList.remove("exam-filtrable");
@@ -519,6 +609,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
   }
 
   scan(root, path) {
+    for (const [quoi, b] of Object.entries(BASCULES)) root.ownerDocument.body.classList.toggle(b.cls, this.app.loadLocalStorage("outils-hospit-" + quoi) === "1");
     for (const table of root.querySelectorAll("table")) {
       if (path) this.addCopyButtons(table, path);
       this.marquerTableauLong(table);
@@ -573,10 +664,17 @@ module.exports = class ExamFiltresPlugin extends Plugin {
       return;
     }
     const titre = headCells.length ? label(headCells[0].textContent) : "";
-    if (isPartieTitre(titre)) return void this.addPartieButton(headCells[0], path);
+    if (isPartieTitre(titre)) {
+      // Tableau sans parties (« Antécédents » seul en titre) : rien à ajouter, l'émoji de chaque ligne suffit
+      if (!/^Antécédents$/i.test(titre)) this.addPartieButton(headCells[0], path);
+      this.addAntecedentButtons(table, path);
+      return;
+    }
     if (/^Traitement( habituel| actuel)?$/i.test(titre)) {
       const actuel = !/habituel/i.test(titre); // « Traitement » seul (tableau unique) : médicaments en cours, non barrés
-      copyButton(headCells[0], (ls) => traitement(ls, actuel), this.app, path);
+      // Tableau unique : ses boutons sont à droite du titre (titres.js) ; anciens tableaux habituel / actuel : un Copier chacun
+      if (!/^Traitement$/i.test(titre)) copyButton(headCells[0], (ls) => traitement(ls, actuel), this.app, path);
+      for (const tr of corpsDe(table)) tr.classList.toggle("traitement-arrete", caseBarree(tr.children[0]));
       return;
     }
     const ex = headCells.findIndex((c) => textOf(c) === "Examen");
@@ -745,6 +843,33 @@ module.exports = class ExamFiltresPlugin extends Plugin {
     if (r0 === null || r0.startsWith("!")) dire(r0);
   }
 
+  // Antécédents : un bouton Copier par case remplie (à droite aussi quand seule la date, écrite à gauche, est à copier)
+  addAntecedentButtons(table, path) {
+    const { comparable } = MODULES.pastilles._test;
+    const corps = corpsDe(table);
+    for (const tr of corps) {
+      const [g, d] = tr.children;
+      if (!g || !d) continue;
+      const titre = g.colSpan > 1 || textOf(d) === "<" || isPartieTitre(label(textOf(g)));
+      const nom = !titre && !!textOf(g);
+      const voulus = [[g, nom, false], [d, !titre && (!!textOf(d) || (nom && !!g.querySelector("br"))), true]];
+      for (const [cell, voulu, droite] of voulus) {
+        if (!voulu) {
+          const b = cell.querySelector(":scope > .tableau-copier");
+          if (b && !b.classList.contains("tableau-partie")) b.remove();
+          continue;
+        }
+        // Ligne retrouvée au clic par son texte : des lignes ajoutées au-dessus ne décalent pas la copie
+        copyButton(cell, (ls) => {
+          const rang = corpsDe(table).indexOf(tr);
+          const l = ligneAntecedent(ls, rang, comparable(texteSansBoutons(tr.children[0])), comparable(texteSansBoutons(tr.children[1])), comparable);
+          return l && antecedentCase(l, droite);
+        }, this.app, path);
+        cell.querySelector(":scope > .tableau-copier").classList.add("atcd-copier");
+      }
+    }
+  }
+
   addPartieButton(cell, path) {
     if (cell.querySelector(":scope > .tableau-partie")) return;
     const btn = createEl("button", { cls: "tableau-copier tableau-partie clickable-icon", attr: { "aria-label": "Ajouter une partie", type: "button" } });
@@ -829,6 +954,14 @@ module.exports = class ExamFiltresPlugin extends Plugin {
           apply();
         });
       }
+      // + (mode modification, voir filtres.css) : ajoute un examen dans la catégorie affichée, ou dans la sienne (examens.js)
+      const plus = bar.createEl("button", { cls: "exam-filtre-bouton exam-filtre-plus", text: "+", attr: { type: "button", "aria-label": "Ajouter un examen" } });
+      plus.addEventListener("mousedown", (e) => e.preventDefault());
+      plus.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        window.dispatchEvent(new CustomEvent("outils-hospit-ajouter-examen", { detail: { el: bar, emoji: chosen } }));
+      });
       // Première ligne vide (bouton émoji sans émoji) toujours affichée : c'est par elle qu'on crée une nouvelle catégorie
       // (☣️ pour des hémocultures) ; cachée avec les autres, aucune catégorie ne pouvait plus être ajoutée
       const vide = rows.find(({ tr, cat }) => {
@@ -882,4 +1015,4 @@ module.exports = class ExamFiltresPlugin extends Plugin {
   }
 };
 
-module.exports._test = { categorize, corpsDe, texteDe, jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };
+module.exports._test = { copyButton, PARTIES, antecedentCase, ligneAntecedent, categorize, corpsDe, texteDe, jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };

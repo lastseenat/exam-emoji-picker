@@ -26,6 +26,21 @@ li > .copy-buttons-btn.clickable-icon {
 	padding: 2px;
 }
 
+/* Boutons juste après un titre (Antécédents, Traitement, CR) */
+.titre-boutons { display: inline-flex; gap: 2px; margin-inline-start: 0.5em; vertical-align: middle; }
+.titre-boutons > button.clickable-icon {
+	--icon-size: 16px;
+	float: none;
+	margin: 0;
+	padding: 3px;
+	height: auto;
+	opacity: 1;
+	color: var(--text-muted);
+	cursor: pointer;
+}
+.titre-boutons > button.clickable-icon:hover { color: var(--text-normal); }
+.titre-boutons > button.clickable-icon svg { width: 16px; height: 16px; }
+
 /* Examen clinique d'entrée validé : la version à cocher reste dans la note pour le bouton Retour, sans s'afficher */
 .callout[data-callout="examen-a-cocher"] {
 	display: none;

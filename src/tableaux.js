@@ -72,15 +72,18 @@ function findTables(lines) {
 // Tableaux de traitement : médicaments rangés par l'émoji de classe placé devant leur nom,
 // dans le même ordre que les parties des antécédents ; autre émoji ensuite, puis sans émoji
 const ORDRE_CLASSES = ["🦀", "🫀", "🧠", "💩", "🦴", "🫁", "🫙", "🎭", "🍬", "🍰", "🩸", "☣"]; // ☣️ antibiotiques (comparé sans le sélecteur de variante)
+const CHIRURGICAL = "🔪"; // antécédents chirurgicaux toujours en dernier
 const EMOJI_DEBUT = /^[\s*_~=]*(\p{Extended_Pictographic})/u;
 function rangClasse(cells) {
   const first = (cells.find((c) => c !== "") || "").replace(/<span class="pastille"><\/span>\s*/g, "");
   const m = first.replace(STRIKE, (x) => x.replace(/~~|<\/?(s|del|strike)>/gi, "")).match(EMOJI_DEBUT);
-  if (!m) return 1000;
+  if (!m) return cells.some((c) => c !== "") ? 600 : 2000; // ligne vide tout en bas
+  if (m[1] === CHIRURGICAL) return 1000;
   const k = ORDRE_CLASSES.indexOf(m[1]);
   return k < 0 ? 500 : k;
 }
-const isTraitementTable = (lines, t) => /Traitement/i.test(t.header);
+// Tableau des antécédents sans lignes de parties (« | **Antécédents** | < | ») : trié de la même façon
+const isTraitementTable = (lines, t) => /Traitement|\*\*\s*Antécédents\s*\*\*/i.test(t.header);
 
 // Lignes barrées en haut, les autres en dessous, chacune dans son ordre d'origine.
 // Avec rank (tableaux de traitement) : d'abord par émoji de classe, puis dans chaque classe les barrées en haut,
@@ -118,7 +121,14 @@ const dataRows = (lines, t) => lines.slice(t.start + 2, t.end);
 
 const rankFor = (lines, t) => (isTraitementTable(lines, t) ? rangClasse : null);
 
+// Tableau des examens : jamais trié (une ligne barrée quitterait sa catégorie)
+const isExamens = (t) => /\|\s*Examen\s*\|/.test(t.header);
+
+// Tableaux dont le bouton de tri est à droite du titre de la note (titres.js), pas dans leur en-tête
+const triAuTitre = (t) => MODULES.titres._test.UNIQUE.test(t.header);
+
 function needsSort(lines, t) {
+  if (isExamens(t)) return false;
   const rows = dataRows(lines, t);
   return sortDataRows(rows, rankFor(lines, t)).some((l, k) => l !== rows[k]);
 }
@@ -128,7 +138,7 @@ function sortTables(text, pick = () => true) {
   const lines = text.split("\n");
   let changed = 0;
   findTables(lines).forEach((t, index) => {
-    if (!pick(t, index)) return;
+    if (!pick(t, index) || isExamens(t)) return;
     const rows = dataRows(lines, t);
     const sorted = sortDataRows(rows, rankFor(lines, t));
     if (sorted.every((l, k) => l === rows[k])) return;
@@ -221,7 +231,7 @@ function mergeRect(lines, t, rect, mode) {
 
 const ICON =
   ["arrow-up-narrow-wide", "list-start", "arrow-up"].find((id) => !getIcon || getIcon(id)) || "arrow-up";
-const LABEL = "Remonter les lignes barrées";
+const LABEL = "Trier les lignes (par émoji, barrées en haut)";
 const pickIcon = (ids) => ids.find((id) => !getIcon || getIcon(id)) || ids[ids.length - 1];
 const MERGE_ICON = pickIcon(["table-cells-merge", "combine", "merge"]);
 const SPLIT_ICON = pickIcon(["table-cells-split", "split", "scissors"]);
@@ -229,6 +239,7 @@ const BUTTON_CLS = "struck-rows-first-button";
 
 module.exports = class StruckRowsFirstPlugin extends Plugin {
   async onload() {
+    this.constructor.instance = this; // appelé par les boutons des titres (titres.js)
     this.actionEls = [];
     this.viewsWithAction = new WeakSet();
 
@@ -368,7 +379,7 @@ module.exports = class StruckRowsFirstPlugin extends Plugin {
         if (!cell) return;
         const existing = cell.querySelector(`:scope > .${BUTTON_CLS}`);
         const table = this.tableOfWidget(cm, widget, tables);
-        if (!table || !needsSort(lines, table)) {
+        if (!table || triAuTitre(table) || !needsSort(lines, table)) {
           if (existing) existing.remove();
           return;
         }
@@ -464,7 +475,7 @@ module.exports = class StruckRowsFirstPlugin extends Plugin {
     if (tables.length !== tableEls.length) return; // note intégrée ou structure inattendue
 
     tables.forEach((table, k) => {
-      if (!needsSort(lines, table)) return;
+      if (triAuTitre(table) || !needsSort(lines, table)) return;
       const row = tableEls[k].rows[0];
       const cell = row && row.cells[0];
       if (!cell || cell.querySelector(`.${BUTTON_CLS}`)) return;
@@ -552,8 +563,8 @@ module.exports = class StruckRowsFirstPlugin extends Plugin {
   report(count) {
     new Notice(
       count
-        ? `Lignes barrées remontées dans ${count} tableau${count > 1 ? "x" : ""}.`
-        : "Aucune ligne barrée à remonter."
+        ? `Lignes triées dans ${count} tableau${count > 1 ? "x" : ""}.`
+        : "Tableaux déjà triés."
     );
   }
 };

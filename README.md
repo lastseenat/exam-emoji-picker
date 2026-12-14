@@ -17,7 +17,12 @@ Un seul module Obsidian pour les notes d’hospitalisation. Il réunit ce qui é
   - tableau des examens : un bouton par catégorie au-dessus, qui n’affiche que cette catégorie ; dates et colonne Examen figées ; un bouton Copier par date, qui copie la biologie du jour avec ses unités, une ligne par catégorie ;
   - tableau des jours (première colonne « Date ») : en-tête, dates et CAT figés, jour de la semaine sous chaque date, calé sur les derniers jours à l’ouverture, position gardée pendant l’édition ; un bouton Copier par jour ;
   - tout tableau long : ligne d’en-tête figée pendant le défilement de la note ;
-  - antécédents en parties (🦀 Oncologiques, 🫀 Cardiaques, 🧠 Neurologiques, 💩 Digestifs…) avec un bouton + qui ajoute une partie à sa place ;
+  - antécédents en parties (🦀 Oncologiques, 🫀 Cardiaques, 🧠 Neurologiques, 💩 Digestifs…) avec un bouton + qui ajoute une partie à sa place ; un bouton Copier par case (à gauche l’antécédent sans sa date, à droite la date puis le détail) ; ou tableau unique « Antécédents » sans parties : émoji ajouté devant chaque antécédent d’après la note « Générateur/Émojis des antécédents », tri par émoji comme les traitements, copie regroupée par partie ;
+  - tableau sans colonne d’émojis (la catégorie est l’émoji devant le nom de l’examen) : le + est dans la barre de catégories, l’ancien format est converti au premier ajout ;
+  - boutons à droite des titres Antécédents et Traitement, au même endroit dans les deux modes (tri, affichage, copie) ;
+  - Antécédents : bouton qui affiche ou masque les boutons Copier des cases ; Traitement : bouton qui masque les médicaments arrêtés (barrés) ;
+  - « EAL » choisie avec le + du tableau des examens : ajoute toutes les lignes du bilan lipidique ;
+  - CR : deux boutons à droite du premier titre CR (et deux commandes) pour les trier par date (un second clic inverse l’ordre) ou par type (émoji), tous titres CR à la fois ;
   - bouton Copier sur le tableau « Traitement ».
 - Pastilles : une pastille grise au survol à gauche de chaque puce et ligne de tableau ; un clic la met en rouge pour signaler une ligne importante (`- [!]` pour une puce, `<span class="pastille"></span>` dans un tableau), ignorée par les copies et le tri.
 - Bouton Replier tout (titres seulement) en haut à droite des notes ; position gardée au passage lecture ↔ modification.

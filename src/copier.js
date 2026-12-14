@@ -20,7 +20,7 @@ const lowerFirst = (s) =>
 const upperFirst = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 // 1re case d'antécédent : ce qui suit un <br> (la date) passe entre parenthèses
 function atcdName(s) {
-  const [main, ...more] = s.split(/<br\s*\/?>/i).map(flat).filter(Boolean);
+  const [main, ...more] = s.replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, "").split(/<br\s*\/?>/i).map(flat).filter(Boolean); // sans l'émoji de la partie
   // Date déjà écrite entre parenthèses « (06/2023) » : pas de parenthèses doublées
   const dates = more.map((x) => lowerFirst(x.replace(/^\((.*)\)$/, "$1").trim()));
   return more.length ? `${main} (${dates.join(", ")})` : main || "";
@@ -46,18 +46,33 @@ function sectionAt(lines, start) {
 function antecedents(ls) {
   const out = [];
   let prevTable = false;
+  // Tableau sans parties (« | **Antécédents** | < | ») : lignes regroupées par l'émoji placé devant, copiées comme avant
+  // sous le nom de leur partie ; émoji sans partie (👁️) ou pas d'émoji : « Autres »
+  let parties = null;
+  const vider = () => {
+    if (!parties) return;
+    MODULES.filtres._test.PARTIES.forEach(([, nom], k) => {
+      if (!parties[k]) return;
+      if (out.length) out.push("");
+      out.push(nom.toUpperCase(), ...parties[k]);
+    });
+    parties = null;
+  };
   for (const l of ls) {
     const table = isTable(l);
     const first = table && !prevTable;
     prevTable = table;
     if (!l.trim() || isSep(l)) continue;
     if (!table) {
+      vider();
       const t = flat(l.replace(BULLET, ""));
       if (t) out.push("- " + t);
       continue;
     }
     const c = cells(l);
     if (isTitle(c)) {
+      vider();
+      if (/^Antécédents$/i.test(flat(c[0]))) { parties = {}; continue; }
       if (out.length) out.push(""); // ligne vide avant chaque titre sauf le premier
       out.push(flat(c[0]).replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, "").trim().toUpperCase()); // titre sans émoji
       continue;
@@ -66,8 +81,16 @@ function antecedents(ls) {
     const a = atcdName(c[0]);
     // un seul « : » par ligne : les suivants deviennent des virgules
     const r = lowerFirst(c.slice(1).map(flat).filter(Boolean).join(", ")).replace(/\s*:\s*/g, ", ");
-    if (a || r) out.push("- " + (a && r ? `${a} : ${r}` : a || r));
+    if (!a && !r) continue;
+    const ligne = "- " + (a && r ? `${a} : ${r}` : a || r);
+    if (!parties) { out.push(ligne); continue; }
+    const P = MODULES.filtres._test.PARTIES;
+    const emo = (flat(c[0].replace(/<[^>]*>/g, "")).match(/^\p{Extended_Pictographic}/u) || [""])[0];
+    let k = emo ? P.findIndex(([e]) => e.replace(/\uFE0F/g, "") === emo) : -1;
+    if (k < 0) k = P.findIndex(([, nom]) => nom === "Autres");
+    (parties[k] = parties[k] || []).push(ligne);
   }
+  vider();
   return out.some((l) => l.startsWith("- ")) ? out.join("\n") : "";
 }
 

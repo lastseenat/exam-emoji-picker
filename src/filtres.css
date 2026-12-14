@@ -148,8 +148,11 @@ table.tableau-jours thead th:last-child {
 
 /* + d'ajout de colonne (date du jour) dans la dernière case de l'en-tête des examens : seulement pour écrire */
 .exam-ajout-colonne {
-  float: right;
-  margin-left: 0.3rem;
+  /* Sur sa propre ligne, en bas à droite de la dernière date (le bouton Copier reste en haut) */
+  display: block;
+  clear: both;
+  width: fit-content;
+  margin: 0.15rem 0 0 auto;
   padding: 0 0.4rem;
   height: auto;
   font-size: 0.95em;
@@ -183,3 +186,20 @@ table.tableau-long thead th {
   background: var(--background-primary) !important;
   box-shadow: inset 0 -1px 0 var(--background-modifier-border);
 }
+
+/* + de la barre des examens : seulement pour écrire */
+.markdown-reading-view .exam-filtre-plus { display: none; }
+
+/* Boutons Copier des cases : posés sur le coin de la case, le texte ne bouge pas quand on les affiche */
+td:has(> .atcd-copier) { position: relative; }
+.atcd-copier.clickable-icon {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  float: none;
+  margin: 0;
+  z-index: 2;
+  background: var(--background-primary);
+}
+body:not(.atcd-copies-visibles) .atcd-copier { display: none; }
+body.traitements-arretes-masques tr.traitement-arrete { display: none; }

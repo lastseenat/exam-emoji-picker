@@ -4,12 +4,16 @@ const { Plugin, TFile } = require("obsidian");
 // - devant le titre d'un CR (« > [!NOTE]- Scanner crâne 3/12 » → « > [!NOTE]- 📡 Scanner crâne 3/12 »), d'après la note « Émojis des CR »
 // - devant un médicament du tableau sous le titre Traitement (« ~~Tramadol 50~~ » → « ~~😩 Tramadol 50~~ »),
 //   d'après la note « Émojis des médicaments »
+// - devant un antécédent du tableau sous le titre Antécédents : d'après la note « Émojis des antécédents »
+//   (ou, dans un ancien tableau en parties « | **🫀 Cardiaques** | < | », l'émoji de sa partie)
+// Un émoji doublé (deux PC qui l'ajoutent chacun avant de se synchroniser, pastille entre les deux) est ramené à un seul.
 // Les deux notes : tableau « Mots | Émoji », cherchées partout dans le coffre (Générateur d'abord).
 
-const NOTES = { cr: "Émojis des CR", med: "Émojis des médicaments" };
+const NOTES = { cr: "Émojis des CR", med: "Émojis des médicaments", atcd: "Émojis des antécédents" };
 const CELLULE = /^(\|[ \t]*)(~~)?([^|]*)\|/; // 1re case d'une ligne de tableau, barrée ou non
 const TITRE = /^(>\s*\[![^\]]+\][+-]?[ \t]+)(\S.*)$/;
 const EMOJI = /^\p{Extended_Pictographic}/u;
+const PARTIE = /^\|\s*\*\*\s*(\p{Extended_Pictographic}\uFE0F?)?[^|]*\*\*\s*\|\s*<\s*\|/u; // ligne titre d'une partie des antécédents
 const ATTENTE = 1000; // ms sans frappe avant d'ajouter l'émoji
 
 const sansAccent = (s) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
@@ -40,6 +44,14 @@ function lireRegles(texte) {
 function apresBalises(texte, debut) {
   const b = texte.match(/^\s*(?:<[^>]*>\s*)*/)[0];
   return [debut + b.length, texte.slice(b.length).trim()];
+}
+
+// Émoji écrit deux fois de suite, avec ou sans pastille (« 💧 <span class="pastille"></span>💧 NaCl ») : un seul gardé
+const DOUBLE = /^((?:>\s*\[![^\]]+\][+-]?|\|)[ \t]*(?:~~)?)((?:<[^>]*>\s*)*)(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)\s*((?:<[^>]*>\s*)*)\3\s*/u;
+function sansDouble(ligne) {
+  let l = ligne;
+  for (let m; (m = l.match(DOUBLE)); ) l = m[1] + (m[2] || m[4]) + m[3] + " " + l.slice(m[0].length);
+  return l;
 }
 
 function emojiPour(titre, regles) {
@@ -95,28 +107,44 @@ module.exports = class CrEmojisPlugin extends Plugin {
       // Rien à faire sans candidat : on évite de lire les notes de règles à chaque frappe
       const cands = [];
       let traitement = false;
+      let antecedents = false;
+      let partie = ""; // émoji de la partie en cours (vide pour « Autres »)
       for (let i = 0; i < n; i++) {
-        const l = editor.getLine(i);
-        if (/^#{1,6}\s/.test(l)) { traitement = /traitement/i.test(l); continue; }
+        let l = editor.getLine(i);
+        if (/^#{1,6}\s/.test(l)) {
+          traitement = /traitement/i.test(l);
+          antecedents = /antécédents/i.test(l);
+          partie = "";
+          continue;
+        }
+        if (traitement || antecedents || l.startsWith(">")) {
+          const propre = sansDouble(l);
+          if (propre !== l) {
+            editor.replaceRange(propre, { line: i, ch: 0 }, { line: i, ch: l.length });
+            l = propre;
+          }
+        }
         const m = l.match(TITRE);
         if (m) {
           const [pos, texte] = apresBalises(m[2], m[1].length);
           if (texte && !EMOJI.test(texte)) cands.push([i, l, pos, texte, "cr"]);
           continue;
         }
-        if (!traitement) continue;
+        const t = antecedents && l.match(PARTIE);
+        if (t) { partie = t[1] || ""; continue; }
+        if (!traitement && !antecedents) continue;
         const c = l.match(CELLULE);
         if (!c || /^\s*\|[\s|:-]+\|\s*$/.test(l)) continue;
         const [pos, brut] = apresBalises(c[3], c[1].length + (c[2] ? 2 : 0));
         const nom = brut.replace(/~~/g, "").trim();
         // Case vide, fusionnée (< ^), titre en gras ou déjà avec émoji : rien
         if (!nom || /^[<^]$/.test(nom) || /^\*\*/.test(nom) || EMOJI.test(nom)) continue;
-        cands.push([i, l, pos, nom, "med"]);
+        cands.push([i, l, pos, nom, traitement ? "med" : partie ? "" : "atcd", partie]);
       }
-      for (const [i, l, pos, texte, k] of cands) {
-        const regles = await this.chargerRegles(k);
+      for (const [i, l, pos, texte, k, deLaPartie] of cands) {
+        const regles = k ? await this.chargerRegles(k) : null;
         if (editor.getLine(i) !== l) continue; // ligne modifiée entretemps
-        const emo = emojiPour(texte, regles);
+        const emo = k ? emojiPour(k === "atcd" ? texte.split(/<br/i)[0] : texte, regles) : deLaPartie;
         if (emo) editor.replaceRange(emo + " ", { line: i, ch: pos });
       }
     } finally {
@@ -125,4 +153,4 @@ module.exports = class CrEmojisPlugin extends Plugin {
   }
 };
 
-module.exports._test = { lireRegles, emojiPour, CELLULE, apresBalises };
+module.exports._test = { PARTIE, sansDouble, lireRegles, emojiPour, CELLULE, apresBalises };

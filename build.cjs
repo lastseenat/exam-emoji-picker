@@ -12,6 +12,8 @@ const MODULES = [
   ["pastilles", "Pastilles rouges sur les lignes importantes"],
   ["couleurs", "Tableau des examens : valeurs basses en bleu, hautes en rouge"],
   ["cremojis", "Émoji automatique devant le titre des CR et les médicaments du tableau Traitement"],
+  ["tricr", "Tri des CR par date ou par type (émoji)"],
+  ["titres", "Boutons à droite des titres Antécédents, Traitement et CR"],
   ["effaceur", "Bouton Effacer : retire de la note les termes de la note SCRIPT"],
 ];
 const STYLES = ["copier", "examens", "tableaux", "cellules-fusionnees", "details-examen-conditionnels", "filtres", "pastilles", "couleurs"];

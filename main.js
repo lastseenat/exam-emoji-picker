@@ -25,7 +25,7 @@ const lowerFirst = (s) =>
 const upperFirst = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 // 1re case d'antécédent : ce qui suit un <br> (la date) passe entre parenthèses
 function atcdName(s) {
-  const [main, ...more] = s.split(/<br\s*\/?>/i).map(flat).filter(Boolean);
+  const [main, ...more] = s.replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, "").split(/<br\s*\/?>/i).map(flat).filter(Boolean); // sans l'émoji de la partie
   // Date déjà écrite entre parenthèses « (06/2023) » : pas de parenthèses doublées
   const dates = more.map((x) => lowerFirst(x.replace(/^\((.*)\)$/, "$1").trim()));
   return more.length ? `${main} (${dates.join(", ")})` : main || "";
@@ -51,18 +51,33 @@ function sectionAt(lines, start) {
 function antecedents(ls) {
   const out = [];
   let prevTable = false;
+  // Tableau sans parties (« | **Antécédents** | < | ») : lignes regroupées par l'émoji placé devant, copiées comme avant
+  // sous le nom de leur partie ; émoji sans partie (👁️) ou pas d'émoji : « Autres »
+  let parties = null;
+  const vider = () => {
+    if (!parties) return;
+    MODULES.filtres._test.PARTIES.forEach(([, nom], k) => {
+      if (!parties[k]) return;
+      if (out.length) out.push("");
+      out.push(nom.toUpperCase(), ...parties[k]);
+    });
+    parties = null;
+  };
   for (const l of ls) {
     const table = isTable(l);
     const first = table && !prevTable;
     prevTable = table;
     if (!l.trim() || isSep(l)) continue;
     if (!table) {
+      vider();
       const t = flat(l.replace(BULLET, ""));
       if (t) out.push("- " + t);
       continue;
     }
     const c = cells(l);
     if (isTitle(c)) {
+      vider();
+      if (/^Antécédents$/i.test(flat(c[0]))) { parties = {}; continue; }
       if (out.length) out.push(""); // ligne vide avant chaque titre sauf le premier
       out.push(flat(c[0]).replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, "").trim().toUpperCase()); // titre sans émoji
       continue;
@@ -71,8 +86,16 @@ function antecedents(ls) {
     const a = atcdName(c[0]);
     // un seul « : » par ligne : les suivants deviennent des virgules
     const r = lowerFirst(c.slice(1).map(flat).filter(Boolean).join(", ")).replace(/\s*:\s*/g, ", ");
-    if (a || r) out.push("- " + (a && r ? `${a} : ${r}` : a || r));
+    if (!a && !r) continue;
+    const ligne = "- " + (a && r ? `${a} : ${r}` : a || r);
+    if (!parties) { out.push(ligne); continue; }
+    const P = MODULES.filtres._test.PARTIES;
+    const emo = (flat(c[0].replace(/<[^>]*>/g, "")).match(/^\p{Extended_Pictographic}/u) || [""])[0];
+    let k = emo ? P.findIndex(([e]) => e.replace(/\uFE0F/g, "") === emo) : -1;
+    if (k < 0) k = P.findIndex(([, nom]) => nom === "Autres");
+    (parties[k] = parties[k] || []).push(ligne);
   }
+  vider();
   return out.some((l) => l.startsWith("- ")) ? out.join("\n") : "";
 }
 
@@ -1123,7 +1146,8 @@ const DEFAULT_EXAMS = {
   Biochimie: [
     "CRP", "PCT", "Albumine", "Protéines", "BNP (ng/L)", "NT-proBNP", "Troponine", "Ferritine", "Fer (mg/L)", "CST (%)",
     "Transferrine", "B12 (pmol/L)", "B9 (ng/ml)", "TSH", "ASAT", "ALAT", "GGT", "PAL", "Bilirubine", "Lipase", "LDH", "CPK",
-    "Haptoglobine", "Glycémie", "HbA1c", "Calcium", "Phosphore", "Urée", "Acide urique", "Vitamine D", "EPS", "PSA",
+    "Haptoglobine", "Glycémie", "HbA1c", "Calcium", "Phosphore", "Urée", "Acide urique", "Vitamine D", "EPS", "PSA", "EAL (anomalie lipidique)",
+    "Cholestérol total", "HDL", "LDL", "Cholestérol non-HDL", "Triglycérides",
     "IgG (g/L)", "IgA", "IgM", "CLL K (mg/L)", "CLL L (mg/L)",
   ],
   Ionogramme: ["Na", "K", "Créatinine", "DFG", "Urée", "Mg", "Calcium", "Phosphore", "Chlore", "Bicarbonates"],
@@ -1139,6 +1163,9 @@ const DEFAULT_EXAMS = {
   Cardiologie: ["ECG", "ETT", "Holter ECG", "MAPA"],
   Échographie: ["ETT", "Échographie abdominale", "Échographie rénale", "Écho-doppler veineux", "Écho-doppler artériel", "Échographie pleurale"],
 };
+
+// Examen qui ajoute d'un coup toutes ses lignes (« EAL » tapée telle quelle aussi)
+const GROUPES = [{ re: /^EAL\b|lipidique/i, emoji: "🧪", noms: ["Cholestérol total", "HDL", "LDL", "Cholestérol non-HDL", "Triglycérides"] }];
 
 const stripVariation = (s) => (s || "").replace(/️/g, "").trim();
 const labelOfEmoji = (emoji) => {
@@ -1285,6 +1312,13 @@ module.exports = class ExamEmojiPickerPlugin extends Plugin {
     this.settings = Object.assign({ exams: {} }, await this.loadData());
     this.addSettingTab(new ExamSettingTab(this.app, this));
     this.setupAddButtons();
+    // + de la barre de catégories (filtres.js)
+    this.registerDomEvent(window, "outils-hospit-ajouter-examen", (e) => {
+      const { el, emoji } = e.detail || {};
+      const view = this.app.workspace.getLeavesOfType("markdown").map((l) => l.view)
+        .find((v) => v instanceof MarkdownView && v.containerEl.contains(el));
+      if (view && view.file) this.ajouterDepuisBarre(view, emoji || "");
+    });
 
     this.registerEvent(
       this.app.workspace.on("editor-change", (editor, markdownView) => {
@@ -1376,6 +1410,51 @@ module.exports = class ExamEmojiPickerPlugin extends Plugin {
     return [...new Set(EXAM_EMOJIS.flatMap(([, l]) => this.examsFor(l)))];
   }
 
+  ajouterDepuisBarre(view, emoji) {
+    const label = labelOfEmoji(emoji);
+    const choisir = (name) => {
+      const groupe = GROUPES.find((g) => g.re.test(name));
+      if (groupe) return void this.ecrireExamens(view, groupe.noms, groupe.emoji);
+      if (label && this.examsFor(label).includes(name)) return void this.ecrireExamens(view, [name], emoji);
+      const cat = EXAM_EMOJIS.find(([, l]) => this.examsFor(l).includes(name));
+      if (cat) return void this.ecrireExamens(view, [name], cat[0]);
+      // Examen hors liste : dans la catégorie affichée ; sans catégorie, on la demande
+      if (emoji) return void this.ecrireExamens(view, [name], emoji);
+      new ExamEmojiModal(this.app, (e) => this.ecrireExamens(view, [name], e)).open();
+    };
+    const title = label ? `${stripVariation(emoji)} ${label}` : "Tous les examens";
+    new ExamNameModal(this.app, this.examsFor(label), title, choisir, this.examsFor(null)).open();
+  }
+
+  async ecrireExamens(view, noms, emoji) {
+    // La barre donne l'émoji sans son sélecteur de variante (« ☣ ») : forme complète écrite dans la note
+    emoji = (EXAM_EMOJIS.find(([e]) => stripVariation(e) === stripVariation(emoji)) || [emoji])[0];
+    let r = null;
+    if (view.getMode() === "source" && view.editor.cm) {
+      const cm = view.editor.cm;
+      r = ajouterExamens(cm.state.doc.toString().split("\n"), noms, emoji);
+      if (r && r.ajoutes) {
+        const top = cm.scrollDOM.scrollTop;
+        cm.dispatch({ changes: { from: cm.state.doc.line(r.start + 1).from, to: cm.state.doc.line(r.end).to, insert: r.tableLines.join("\n") } });
+        requestAnimationFrame(() => {
+          if (cm.scrollDOM.scrollTop !== top) cm.scrollDOM.scrollTop = top;
+        });
+      }
+    } else {
+      await this.app.vault.process(view.file, (data) => {
+        const nl = data.includes("\r\n") ? "\r\n" : "\n";
+        const lines = data.split(/\r?\n/);
+        r = ajouterExamens(lines, noms, emoji);
+        if (!r || !r.ajoutes) return data;
+        lines.splice(r.start, r.end - r.start, ...r.tableLines);
+        return lines.join(nl);
+      });
+    }
+    if (!r) return void new Notice("Tableau des examens introuvable dans la note.");
+    if (!r.ajoutes) return void new Notice("Déjà dans le tableau.");
+    montrerCategorie(view, emoji);
+  }
+
   // ---------- Bouton + : ajoute un nom d'examen dans la deuxième colonne de la ligne ----------
 
   setupAddButtons() {
@@ -1425,6 +1504,13 @@ module.exports = class ExamEmojiPickerPlugin extends Plugin {
     // Examen d'une autre catégorie (Hémocultures choisies depuis le + de 🧪, ou depuis la ligne vide) : rangé dans
     // sa propre catégorie, créée au besoin ; il partait sinon dans la catégorie de la ligne cliquée
     const choisir = (name) => {
+      const groupe = GROUPES.find((g) => g.re.test(name));
+      if (groupe) {
+        const ici = stripVariation(emoji) === groupe.emoji;
+        this.insertExam(target, groupe.noms, ici ? null : groupe.emoji);
+        if (!ici) new Notice(`Bilan lipidique ajouté dans ${groupe.emoji} Biochimie`);
+        return;
+      }
       let cible = null;
       if (!(label && this.examsFor(label).includes(name))) {
         const cat = EXAM_EMOJIS.find(([, l]) => this.examsFor(l).includes(name));
@@ -1500,7 +1586,7 @@ module.exports = class ExamEmojiPickerPlugin extends Plugin {
     if (view.getMode() === "source" && view.editor.cm) {
       const cm = view.editor.cm;
       const lines = cm.state.doc.toString().split("\n");
-      const result = addExamToTable(lines, line, name, cible);
+      const result = addExams(lines, line, name, cible);
       if (!result) return;
       // Seul le tableau est réécrit, sans déplacer l'écran ni le curseur
       const top = cm.scrollDOM.scrollTop;
@@ -1523,7 +1609,7 @@ module.exports = class ExamEmojiPickerPlugin extends Plugin {
     await this.app.vault.process(view.file, (data) => {
       const crlf = data.includes("\r\n");
       const lines = data.replace(/\r\n/g, "\n").split("\n");
-      const result = addExamToTable(lines, line, name, cible);
+      const result = addExams(lines, line, name, cible);
       if (!result) return data;
       emoji = result.emoji;
       lines.splice(result.start, result.end - result.start, ...result.tableLines);
@@ -1628,9 +1714,81 @@ function addExamToTable(lines, rowLine, name, emojiCible = null) {
   return { start, end, tableLines: rows.map(joinRow), emoji };
 }
 
+// ---------- Tableau sans colonne d'émojis : « | Examen | 04/12 | », la catégorie est l'émoji écrit devant le nom ----------
+
+const emojiDebut = (s) => ((s || "").match(/^[\s*_~=]*(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)/u) || [, ""])[1];
+
+// Retire l'ancienne première colonne (bouton émoji, « ^ ») et les lignes entièrement vides. Une ligne sans émoji devant
+// son nom reçoit celui de sa catégorie, que seule la colonne retirée disait
+function retirerColonne(rows) {
+  if ((rows[0].cells[0] || "").replace(EXAM_BUTTON_PATTERN, "").trim() || rows[0].cells[1] !== LABEL_HEADER) return rows;
+  let cat = "";
+  const out = [];
+  rows.forEach((r, k) => {
+    const [tete, ...cells] = r.cells;
+    const bouton = tete.match(EXAM_BUTTON_PATTERN);
+    if (bouton) cat = bouton[1].trim();
+    if (k > 1) {
+      if (cells.every((c) => !c)) return;
+      if (cells[0] && !emojiDebut(cells[0]) && cat) cells[0] = cat + " " + cells[0];
+    }
+    out.push({ ...r, cells });
+  });
+  return out;
+}
+
+function ajouterExamens(lines, noms, emoji) {
+  const start = lines.findIndex((l, i) => TABLE_LINE.test(l) && (splitRow(l) || { cells: [] }).cells.slice(0, 2).includes(LABEL_HEADER) && TABLE_LINE.test(lines[i + 1] || ""));
+  if (start < 0) return null;
+  let end = start + 1;
+  while (end < lines.length && TABLE_LINE.test(lines[end])) end++;
+  const rows = retirerColonne(lines.slice(start, end).map(splitRow)).filter((r, k) => k < 2 || r.cells.some((c) => c));
+  const nu = (s) => normalize((s || "").replace(/\p{Extended_Pictographic}|\uFE0F|\([^)]*\)/gu, "")).trim();
+  const col = rows[0].cells.indexOf(LABEL_HEADER);
+  let ajoutes = 0;
+  for (const nom of noms) {
+    if (rows.some((r, k) => k > 1 && nu(r.cells[col]) === nu(nom))) continue;
+    // Après la dernière ligne de la catégorie (une ligne sans émoji suit celle du dessus), sinon en bas
+    let cat = "";
+    let apres = -1;
+    rows.forEach((r, k) => {
+      if (k < 2) return;
+      cat = emojiDebut(r.cells[col]) || cat;
+      if (stripVariation(cat) === stripVariation(emoji)) apres = k;
+    });
+    const cells = Array(rows[0].cells.length).fill("");
+    cells[col] = emoji + " " + nom;
+    rows.splice(apres < 0 ? rows.length : apres + 1, 0, { prefix: rows[0].prefix, cells, trail: "|" });
+    ajoutes++;
+  }
+  return { start, end, tableLines: rows.map(joinRow), ajoutes };
+}
+
+// Un examen, ou plusieurs à la suite (bilan lipidique) ; dans ce cas, ceux déjà présents dans le tableau ne sont pas répétés
+function addExams(lines, rowLine, noms, emojiCible) {
+  if (!Array.isArray(noms)) return addExamToTable(lines, rowLine, noms, emojiCible);
+  const nu = (s) => normalize((s || "").replace(/\p{Extended_Pictographic}|\uFE0F|\([^)]*\)/gu, "")).trim();
+  let ls = lines;
+  let res = null;
+  let fin = 0;
+  for (const nom of noms) {
+    let a = rowLine, b = rowLine;
+    while (a > 0 && TABLE_LINE.test(ls[a - 1])) a--;
+    while (b < ls.length && TABLE_LINE.test(ls[b])) b++;
+    if (ls.slice(a, b).some((l) => nu((splitRow(l) || { cells: [] }).cells[1]) === nu(nom))) continue;
+    const r = addExamToTable(ls, rowLine, nom, emojiCible);
+    if (!r) return null;
+    if (!res) fin = r.end; // fin du tableau dans la note d'origine
+    ls = [...ls.slice(0, r.start), ...r.tableLines, ...ls.slice(r.end)];
+    res = r;
+  }
+  return res && { ...res, end: fin };
+}
+
 function addPickersToExamRows(source) {
   const lines = source.split("\n");
   let inExamTable = false;
+  let sansColonne = false; // tableau dont la première colonne est « Examen » : pas de bouton émoji
   let changed = false;
 
   for (let index = 0; index < lines.length; index += 1) {
@@ -1658,7 +1816,11 @@ function addPickersToExamRows(source) {
     }
 
     // Ligne d'en-tête (suivie du séparateur) : pas de bouton, il n'y servait à rien (case en haut à gauche)
-    if (/^\s*\|\s*:?-{3,}/.test(lines[index + 1] || "")) continue;
+    if (/^\s*\|\s*:?-{3,}/.test(lines[index + 1] || "")) {
+      sansColonne = /^\s*\|\s*Examen\s*\|/.test(line);
+      continue;
+    }
+    if (sansColonne) continue;
 
     // Add the picker only when the first cell of a new row is empty.
     const updatedLine = line.replace(/^(\s*\|)\s*(?=\|)/, `$1 ${EXAM_BUTTON_HTML} `);
@@ -1688,7 +1850,7 @@ function replaceExamButtonAt(source, targetIndex, emoji) {
   return replaced ? updated : source;
 }
 
-module.exports._internals = { addExamToTable, labelOfEmoji, emojiOf, ExamNameModal };
+module.exports._internals = { ajouterExamens, retirerColonne, splitRow, joinRow, addPickersToExamRows, addExams, addExamToTable, labelOfEmoji, emojiOf, ExamNameModal };
 
   return module.exports;
 })();
@@ -1770,15 +1932,18 @@ function findTables(lines) {
 // Tableaux de traitement : médicaments rangés par l'émoji de classe placé devant leur nom,
 // dans le même ordre que les parties des antécédents ; autre émoji ensuite, puis sans émoji
 const ORDRE_CLASSES = ["🦀", "🫀", "🧠", "💩", "🦴", "🫁", "🫙", "🎭", "🍬", "🍰", "🩸", "☣"]; // ☣️ antibiotiques (comparé sans le sélecteur de variante)
+const CHIRURGICAL = "🔪"; // antécédents chirurgicaux toujours en dernier
 const EMOJI_DEBUT = /^[\s*_~=]*(\p{Extended_Pictographic})/u;
 function rangClasse(cells) {
   const first = (cells.find((c) => c !== "") || "").replace(/<span class="pastille"><\/span>\s*/g, "");
   const m = first.replace(STRIKE, (x) => x.replace(/~~|<\/?(s|del|strike)>/gi, "")).match(EMOJI_DEBUT);
-  if (!m) return 1000;
+  if (!m) return cells.some((c) => c !== "") ? 600 : 2000; // ligne vide tout en bas
+  if (m[1] === CHIRURGICAL) return 1000;
   const k = ORDRE_CLASSES.indexOf(m[1]);
   return k < 0 ? 500 : k;
 }
-const isTraitementTable = (lines, t) => /Traitement/i.test(t.header);
+// Tableau des antécédents sans lignes de parties (« | **Antécédents** | < | ») : trié de la même façon
+const isTraitementTable = (lines, t) => /Traitement|\*\*\s*Antécédents\s*\*\*/i.test(t.header);
 
 // Lignes barrées en haut, les autres en dessous, chacune dans son ordre d'origine.
 // Avec rank (tableaux de traitement) : d'abord par émoji de classe, puis dans chaque classe les barrées en haut,
@@ -1816,7 +1981,14 @@ const dataRows = (lines, t) => lines.slice(t.start + 2, t.end);
 
 const rankFor = (lines, t) => (isTraitementTable(lines, t) ? rangClasse : null);
 
+// Tableau des examens : jamais trié (une ligne barrée quitterait sa catégorie)
+const isExamens = (t) => /\|\s*Examen\s*\|/.test(t.header);
+
+// Tableaux dont le bouton de tri est à droite du titre de la note (titres.js), pas dans leur en-tête
+const triAuTitre = (t) => MODULES.titres._test.UNIQUE.test(t.header);
+
 function needsSort(lines, t) {
+  if (isExamens(t)) return false;
   const rows = dataRows(lines, t);
   return sortDataRows(rows, rankFor(lines, t)).some((l, k) => l !== rows[k]);
 }
@@ -1826,7 +1998,7 @@ function sortTables(text, pick = () => true) {
   const lines = text.split("\n");
   let changed = 0;
   findTables(lines).forEach((t, index) => {
-    if (!pick(t, index)) return;
+    if (!pick(t, index) || isExamens(t)) return;
     const rows = dataRows(lines, t);
     const sorted = sortDataRows(rows, rankFor(lines, t));
     if (sorted.every((l, k) => l === rows[k])) return;
@@ -1919,7 +2091,7 @@ function mergeRect(lines, t, rect, mode) {
 
 const ICON =
   ["arrow-up-narrow-wide", "list-start", "arrow-up"].find((id) => !getIcon || getIcon(id)) || "arrow-up";
-const LABEL = "Remonter les lignes barrées";
+const LABEL = "Trier les lignes (par émoji, barrées en haut)";
 const pickIcon = (ids) => ids.find((id) => !getIcon || getIcon(id)) || ids[ids.length - 1];
 const MERGE_ICON = pickIcon(["table-cells-merge", "combine", "merge"]);
 const SPLIT_ICON = pickIcon(["table-cells-split", "split", "scissors"]);
@@ -1927,6 +2099,7 @@ const BUTTON_CLS = "struck-rows-first-button";
 
 module.exports = class StruckRowsFirstPlugin extends Plugin {
   async onload() {
+    this.constructor.instance = this; // appelé par les boutons des titres (titres.js)
     this.actionEls = [];
     this.viewsWithAction = new WeakSet();
 
@@ -2066,7 +2239,7 @@ module.exports = class StruckRowsFirstPlugin extends Plugin {
         if (!cell) return;
         const existing = cell.querySelector(`:scope > .${BUTTON_CLS}`);
         const table = this.tableOfWidget(cm, widget, tables);
-        if (!table || !needsSort(lines, table)) {
+        if (!table || triAuTitre(table) || !needsSort(lines, table)) {
           if (existing) existing.remove();
           return;
         }
@@ -2162,7 +2335,7 @@ module.exports = class StruckRowsFirstPlugin extends Plugin {
     if (tables.length !== tableEls.length) return; // note intégrée ou structure inattendue
 
     tables.forEach((table, k) => {
-      if (!needsSort(lines, table)) return;
+      if (triAuTitre(table) || !needsSort(lines, table)) return;
       const row = tableEls[k].rows[0];
       const cell = row && row.cells[0];
       if (!cell || cell.querySelector(`.${BUTTON_CLS}`)) return;
@@ -2250,8 +2423,8 @@ module.exports = class StruckRowsFirstPlugin extends Plugin {
   report(count) {
     new Notice(
       count
-        ? `Lignes barrées remontées dans ${count} tableau${count > 1 ? "x" : ""}.`
-        : "Aucune ligne barrée à remonter."
+        ? `Lignes triées dans ${count} tableau${count > 1 ? "x" : ""}.`
+        : "Tableaux déjà triés."
     );
   }
 };
@@ -2441,7 +2614,7 @@ const UNITS = {
   b9: "ng/mL", "folates": "ng/mL", b12: "pmol/L", "vitamine d": "µg/L", "25-oh vitamine d": "µg/L",
   "glycémie": "g/L", hba1c: "%", "acide urique": "µmol/L", "uricémie": "µmol/L", lactates: "mmol/L",
   tsh: "mUI/L", t4: "pmol/L", "t4l": "pmol/L", psa: "ng/mL", igg: "g/L", iga: "g/L", igm: "g/L",
-  "cll k": "mg/L", "cll l": "mg/L", "d-dimères": "ng/mL", "ddimères": "ng/mL", "cholestérol": "g/L", "triglycérides": "g/L", ldl: "g/L", hdl: "g/L",
+  "cll k": "mg/L", "cll l": "mg/L", "d-dimères": "ng/mL", "ddimères": "ng/mL", "cholestérol": "g/L", "cholestérol total": "g/L", "cholestérol non-hdl": "g/L", "triglycérides": "g/L", ldl: "g/L", hdl: "g/L",
   hb: "g/dL", "hémoglobine": "g/dL", vgm: "fL", tcmh: "pg", ccmh: "g/dL", ht: "%", "hématocrite": "%",
   gb: "G/L", leucocytes: "G/L", pnn: "G/L", "neutrophiles": "G/L", lymphocytes: "G/L", monocytes: "G/L",
   "éosinophiles": "G/L", "basophiles": "G/L", pne: "G/L", pnb: "G/L", "réticulocytes": "G/L", plaquettes: "G/L",
@@ -2473,13 +2646,16 @@ function dayText(ls, date, rang = 0) {
     head.forEach((name, j) => {
       if (!j || !c[j]) return;
       if (isCat(name)) {
-        const items = plain(c[j], "\n").split("\n").map((x, n) => (n ? lowerFirst(x) : upperFirst(x)));
-        if (items.length) cat = "CAT : " + items.join(" ; ").replace(/[.;]\s*$/, "") + ".";
+        // Un tiret par élément, à la ligne ; un élément seul reste sur la ligne de « CAT : »
+        const items = plain(c[j], "\n").split(/\n|\s;\s/).map((x) => upperFirst(x.replace(/^[-•]\s+/, "").replace(/[\s.;,]+$/, "").trim())).filter(Boolean);
+        if (items.length) cat = items.length > 1 ? "CAT :\n" + items.map((x) => "- " + x).join("\n") : "CAT : " + items[0] + ".";
       } else {
-        const v = plain(c[j]);
+        const v = plain(c[j], "\n"); // retours à la ligne de la case gardés
         if (!v) return;
         // En-tête déjà rédigé « Sur le plan des vertiges » : on ne rajoute pas « Sur le plan »
         const n = name.replace(/^sur le plan\s+/i, "");
+        // Colonne « Autre » / « Autres » : son nom seul, « Sur le plan autre » ne veut rien dire
+        if (/^autres?$/i.test(n.trim())) return void parts.push(upperFirst(n.trim()) + " : " + lowerFirst(v));
         parts.push(n ? "Sur le plan " + (PLAN[n.toLowerCase()] || lowerFirst(n)) + " : " + lowerFirst(v) : upperFirst(v));
       }
     });
@@ -2593,6 +2769,45 @@ function ajouterPartie(text, rang) {
   return ls.join(nl);
 }
 
+// ---------- Copie d'une case du tableau des antécédents ----------
+// Case de gauche : l'antécédent seul, sans émoji ni date. Case de droite : la date (écrite sous l'antécédent, après un <br>)
+// puis le détail : « Depuis 2017. Dysfonction VG sévère »
+const texteCopie = (s) =>
+  plain(s.replace(/<br\s*\/?>/gi, ", ").replace(/~~|\*/g, "")).replace(NO_EMOJI, "").replace(/\u200d/g, "").replace(/\s+/g, " ").replace(/^[,\s]+|[,\s]+$/g, "");
+function antecedentCase(ligne, droite) {
+  const c = mdCells(ligne);
+  const [nom, ...suite] = (c[0] || "").split(/<br\s*\/?>/i).map(texteCopie);
+  if (!droite) return nom || "";
+  const date = suite.filter(Boolean).map((d) => d.replace(/^\((.*)\)$/, "$1").trim()).join(", ");
+  const detail = c.slice(1).map(texteCopie).filter(Boolean).join(", ");
+  if (!date) return detail;
+  const debut = date[0].toUpperCase() + date.slice(1);
+  return detail ? debut + (/[.?!]$/.test(debut) ? " " : ". ") + detail : debut;
+}
+// Ligne de la note qui a le même texte que la ligne affichée (gauche, droite) ; à égalité, la plus proche de son rang
+function ligneAntecedent(ls, rang, gauche, droite, comparable) {
+  const h = ls.findIndex((l) => /^#{1,6}\s/.test(l.trim()) && /Antécédents/i.test(l));
+  if (h < 0) return "";
+  let best = null;
+  let n = -2; // en-tête et séparateur ne comptent pas : la 1re ligne du corps a le rang 0
+  for (let i = h + 1; i < ls.length && !/^#{1,6}\s/.test(ls[i].trim()); i++) {
+    if (!/^\s*\|/.test(ls[i])) continue;
+    const k = n++;
+    if (isMdSep(ls[i]) || isTitleLine(ls[i])) continue;
+    const c = mdCells(ls[i]);
+    if (comparable(c[0]) !== gauche || comparable(c[1]) !== droite) continue;
+    if (!best || Math.abs(k - rang) < Math.abs(best.k - rang)) best = { k, l: ls[i] };
+  }
+  return best ? best.l : "";
+}
+// Texte affiché d'une case, sans les boutons ajoutés par le module
+function texteSansBoutons(cell) {
+  if (!cell) return "";
+  const c = cell.cloneNode(true);
+  c.querySelectorAll("button, .pastille, .pastille-fantome, .table-row-drag-handle, .table-col-drag-handle").forEach((x) => x.remove());
+  return c.textContent || "";
+}
+
 // Nouvelle colonne de date à droite du tableau des examens (en-tête « jj/mm » du jour), ou null
 function ajouterColonne(text, date) {
   const nl = text.includes("\r\n") ? "\r\n" : "\n";
@@ -2607,7 +2822,7 @@ function ajouterColonne(text, date) {
   return ls.join(nl);
 }
 
-function copyButton(cell, build, app, path) {
+function copyButton(cell, build, app, path, fin = false) {
   if (cell.querySelector(":scope > .tableau-copier")) return;
   const btn = createEl("button", { cls: "tableau-copier clickable-icon", attr: { "aria-label": "Copier", type: "button" } });
   setIcon(btn, "copy");
@@ -2646,10 +2861,56 @@ function copyButton(cell, build, app, path) {
     setIcon(btn, "check");
     setTimeout(() => setIcon(btn, "copy"), 1500);
   });
-  cell.prepend(btn);
+  if (fin) cell.append(btn);
+  else cell.prepend(btn);
+}
+
+// Boutons d'affichage dans l'en-tête d'un tableau : état commun à toutes les notes, gardé sur ce PC, porté par une
+// classe du document (le tableau redessiné retrouve donc aussitôt le bon affichage)
+const BASCULES = {
+  copies: { cls: "atcd-copies-visibles", icones: ["copy", "copy-x"], noms: ["Afficher les boutons Copier", "Masquer les boutons Copier"] },
+  arretes: { cls: "traitements-arretes-masques", icones: ["eye", "eye-off"], noms: ["Masquer les traitements arrêtés", "Afficher les traitements arrêtés"] },
+};
+
+// Première case entièrement barrée : tout son texte (émoji compris) est dans un passage barré
+function caseBarree(cell) {
+  if (!cell) return false;
+  let barre = false;
+  const tw = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+  for (let n = tw.nextNode(); n; n = tw.nextNode()) {
+    if (!n.data.replace(INVISIBLES, "").trim() || n.parentElement.closest("button")) continue;
+    if (!n.parentElement.closest("del, s, strike, .cm-strikethrough")) return false;
+    barre = true;
+  }
+  return barre;
 }
 
 module.exports = class ExamFiltresPlugin extends Plugin {
+  // Bouton d'affichage (voir BASCULES), posé à droite d'un titre par titres.js
+  addBascule(cell, quoi) {
+    const b = BASCULES[quoi];
+    const cle = "outils-hospit-" + quoi;
+    const actif = () => this.app.loadLocalStorage(cle) === "1";
+    const montrer = (btn) => {
+      btn.ownerDocument.body.classList.toggle(b.cls, actif());
+      setIcon(btn, b.icones[actif() ? 1 : 0]);
+      btn.setAttribute("aria-label", b.noms[actif() ? 1 : 0]);
+    };
+    if (cell.querySelector(":scope > .tableau-bascule")) return;
+    const btn = createEl("button", { cls: "tableau-bascule clickable-icon", attr: { type: "button", "data-bascule": quoi } });
+    btn.addEventListener("mousedown", (e) => e.preventDefault());
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.app.saveLocalStorage(cle, actif() ? null : "1");
+      this.app.workspace.iterateAllLeaves((leaf) => {
+        if (leaf.view && leaf.view.containerEl) leaf.view.containerEl.querySelectorAll(`.tableau-bascule[data-bascule="${quoi}"]`).forEach(montrer);
+      });
+    });
+    cell.append(btn);
+    montrer(btn);
+  }
+
   onload() {
     this.decharge = false; // passe à true au déchargement : les observateurs de tableaux s'arrêtent
     this.choix = new Map(); // chemin de la note -> catégorie choisie ("" = tout)
@@ -2766,7 +3027,9 @@ module.exports = class ExamFiltresPlugin extends Plugin {
 
   onunload() {
     this.decharge = true;
-    document.querySelectorAll(".exam-filtre-barre, .tableau-copier").forEach((b) => b.remove());
+    document.querySelectorAll(".exam-filtre-barre, .tableau-copier, .tableau-bascule").forEach((b) => b.remove());
+    for (const b of Object.values(BASCULES)) document.body.classList.remove(b.cls);
+    document.querySelectorAll(".traitement-arrete").forEach((r) => r.classList.remove("traitement-arrete"));
     document.querySelectorAll("table.tableau-jours").forEach((t) => t.classList.remove("tableau-jours"));
     document.querySelectorAll("table.exam-filtrable").forEach((t) => {
       t.classList.remove("exam-filtrable");
@@ -2785,6 +3048,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
   }
 
   scan(root, path) {
+    for (const [quoi, b] of Object.entries(BASCULES)) root.ownerDocument.body.classList.toggle(b.cls, this.app.loadLocalStorage("outils-hospit-" + quoi) === "1");
     for (const table of root.querySelectorAll("table")) {
       if (path) this.addCopyButtons(table, path);
       this.marquerTableauLong(table);
@@ -2839,10 +3103,17 @@ module.exports = class ExamFiltresPlugin extends Plugin {
       return;
     }
     const titre = headCells.length ? label(headCells[0].textContent) : "";
-    if (isPartieTitre(titre)) return void this.addPartieButton(headCells[0], path);
+    if (isPartieTitre(titre)) {
+      // Tableau sans parties (« Antécédents » seul en titre) : rien à ajouter, l'émoji de chaque ligne suffit
+      if (!/^Antécédents$/i.test(titre)) this.addPartieButton(headCells[0], path);
+      this.addAntecedentButtons(table, path);
+      return;
+    }
     if (/^Traitement( habituel| actuel)?$/i.test(titre)) {
       const actuel = !/habituel/i.test(titre); // « Traitement » seul (tableau unique) : médicaments en cours, non barrés
-      copyButton(headCells[0], (ls) => traitement(ls, actuel), this.app, path);
+      // Tableau unique : ses boutons sont à droite du titre (titres.js) ; anciens tableaux habituel / actuel : un Copier chacun
+      if (!/^Traitement$/i.test(titre)) copyButton(headCells[0], (ls) => traitement(ls, actuel), this.app, path);
+      for (const tr of corpsDe(table)) tr.classList.toggle("traitement-arrete", caseBarree(tr.children[0]));
       return;
     }
     const ex = headCells.findIndex((c) => textOf(c) === "Examen");
@@ -3011,6 +3282,33 @@ module.exports = class ExamFiltresPlugin extends Plugin {
     if (r0 === null || r0.startsWith("!")) dire(r0);
   }
 
+  // Antécédents : un bouton Copier par case remplie (à droite aussi quand seule la date, écrite à gauche, est à copier)
+  addAntecedentButtons(table, path) {
+    const { comparable } = MODULES.pastilles._test;
+    const corps = corpsDe(table);
+    for (const tr of corps) {
+      const [g, d] = tr.children;
+      if (!g || !d) continue;
+      const titre = g.colSpan > 1 || textOf(d) === "<" || isPartieTitre(label(textOf(g)));
+      const nom = !titre && !!textOf(g);
+      const voulus = [[g, nom, false], [d, !titre && (!!textOf(d) || (nom && !!g.querySelector("br"))), true]];
+      for (const [cell, voulu, droite] of voulus) {
+        if (!voulu) {
+          const b = cell.querySelector(":scope > .tableau-copier");
+          if (b && !b.classList.contains("tableau-partie")) b.remove();
+          continue;
+        }
+        // Ligne retrouvée au clic par son texte : des lignes ajoutées au-dessus ne décalent pas la copie
+        copyButton(cell, (ls) => {
+          const rang = corpsDe(table).indexOf(tr);
+          const l = ligneAntecedent(ls, rang, comparable(texteSansBoutons(tr.children[0])), comparable(texteSansBoutons(tr.children[1])), comparable);
+          return l && antecedentCase(l, droite);
+        }, this.app, path);
+        cell.querySelector(":scope > .tableau-copier").classList.add("atcd-copier");
+      }
+    }
+  }
+
   addPartieButton(cell, path) {
     if (cell.querySelector(":scope > .tableau-partie")) return;
     const btn = createEl("button", { cls: "tableau-copier tableau-partie clickable-icon", attr: { "aria-label": "Ajouter une partie", type: "button" } });
@@ -3095,6 +3393,14 @@ module.exports = class ExamFiltresPlugin extends Plugin {
           apply();
         });
       }
+      // + (mode modification, voir filtres.css) : ajoute un examen dans la catégorie affichée, ou dans la sienne (examens.js)
+      const plus = bar.createEl("button", { cls: "exam-filtre-bouton exam-filtre-plus", text: "+", attr: { type: "button", "aria-label": "Ajouter un examen" } });
+      plus.addEventListener("mousedown", (e) => e.preventDefault());
+      plus.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        window.dispatchEvent(new CustomEvent("outils-hospit-ajouter-examen", { detail: { el: bar, emoji: chosen } }));
+      });
       // Première ligne vide (bouton émoji sans émoji) toujours affichée : c'est par elle qu'on crée une nouvelle catégorie
       // (☣️ pour des hémocultures) ; cachée avec les autres, aucune catégorie ne pouvait plus être ajoutée
       const vide = rows.find(({ tr, cat }) => {
@@ -3148,7 +3454,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
   }
 };
 
-module.exports._test = { categorize, corpsDe, texteDe, jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };
+module.exports._test = { copyButton, PARTIES, antecedentCase, ligneAntecedent, categorize, corpsDe, texteDe, jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };
 
   return module.exports;
 })();
@@ -3944,12 +4250,16 @@ const { Plugin, TFile } = require("obsidian");
 // - devant le titre d'un CR (« > [!NOTE]- Scanner crâne 3/12 » → « > [!NOTE]- 📡 Scanner crâne 3/12 »), d'après la note « Émojis des CR »
 // - devant un médicament du tableau sous le titre Traitement (« ~~Tramadol 50~~ » → « ~~😩 Tramadol 50~~ »),
 //   d'après la note « Émojis des médicaments »
+// - devant un antécédent du tableau sous le titre Antécédents : d'après la note « Émojis des antécédents »
+//   (ou, dans un ancien tableau en parties « | **🫀 Cardiaques** | < | », l'émoji de sa partie)
+// Un émoji doublé (deux PC qui l'ajoutent chacun avant de se synchroniser, pastille entre les deux) est ramené à un seul.
 // Les deux notes : tableau « Mots | Émoji », cherchées partout dans le coffre (Générateur d'abord).
 
-const NOTES = { cr: "Émojis des CR", med: "Émojis des médicaments" };
+const NOTES = { cr: "Émojis des CR", med: "Émojis des médicaments", atcd: "Émojis des antécédents" };
 const CELLULE = /^(\|[ \t]*)(~~)?([^|]*)\|/; // 1re case d'une ligne de tableau, barrée ou non
 const TITRE = /^(>\s*\[![^\]]+\][+-]?[ \t]+)(\S.*)$/;
 const EMOJI = /^\p{Extended_Pictographic}/u;
+const PARTIE = /^\|\s*\*\*\s*(\p{Extended_Pictographic}\uFE0F?)?[^|]*\*\*\s*\|\s*<\s*\|/u; // ligne titre d'une partie des antécédents
 const ATTENTE = 1000; // ms sans frappe avant d'ajouter l'émoji
 
 const sansAccent = (s) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
@@ -3980,6 +4290,14 @@ function lireRegles(texte) {
 function apresBalises(texte, debut) {
   const b = texte.match(/^\s*(?:<[^>]*>\s*)*/)[0];
   return [debut + b.length, texte.slice(b.length).trim()];
+}
+
+// Émoji écrit deux fois de suite, avec ou sans pastille (« 💧 <span class="pastille"></span>💧 NaCl ») : un seul gardé
+const DOUBLE = /^((?:>\s*\[![^\]]+\][+-]?|\|)[ \t]*(?:~~)?)((?:<[^>]*>\s*)*)(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)\s*((?:<[^>]*>\s*)*)\3\s*/u;
+function sansDouble(ligne) {
+  let l = ligne;
+  for (let m; (m = l.match(DOUBLE)); ) l = m[1] + (m[2] || m[4]) + m[3] + " " + l.slice(m[0].length);
+  return l;
 }
 
 function emojiPour(titre, regles) {
@@ -4035,28 +4353,44 @@ module.exports = class CrEmojisPlugin extends Plugin {
       // Rien à faire sans candidat : on évite de lire les notes de règles à chaque frappe
       const cands = [];
       let traitement = false;
+      let antecedents = false;
+      let partie = ""; // émoji de la partie en cours (vide pour « Autres »)
       for (let i = 0; i < n; i++) {
-        const l = editor.getLine(i);
-        if (/^#{1,6}\s/.test(l)) { traitement = /traitement/i.test(l); continue; }
+        let l = editor.getLine(i);
+        if (/^#{1,6}\s/.test(l)) {
+          traitement = /traitement/i.test(l);
+          antecedents = /antécédents/i.test(l);
+          partie = "";
+          continue;
+        }
+        if (traitement || antecedents || l.startsWith(">")) {
+          const propre = sansDouble(l);
+          if (propre !== l) {
+            editor.replaceRange(propre, { line: i, ch: 0 }, { line: i, ch: l.length });
+            l = propre;
+          }
+        }
         const m = l.match(TITRE);
         if (m) {
           const [pos, texte] = apresBalises(m[2], m[1].length);
           if (texte && !EMOJI.test(texte)) cands.push([i, l, pos, texte, "cr"]);
           continue;
         }
-        if (!traitement) continue;
+        const t = antecedents && l.match(PARTIE);
+        if (t) { partie = t[1] || ""; continue; }
+        if (!traitement && !antecedents) continue;
         const c = l.match(CELLULE);
         if (!c || /^\s*\|[\s|:-]+\|\s*$/.test(l)) continue;
         const [pos, brut] = apresBalises(c[3], c[1].length + (c[2] ? 2 : 0));
         const nom = brut.replace(/~~/g, "").trim();
         // Case vide, fusionnée (< ^), titre en gras ou déjà avec émoji : rien
         if (!nom || /^[<^]$/.test(nom) || /^\*\*/.test(nom) || EMOJI.test(nom)) continue;
-        cands.push([i, l, pos, nom, "med"]);
+        cands.push([i, l, pos, nom, traitement ? "med" : partie ? "" : "atcd", partie]);
       }
-      for (const [i, l, pos, texte, k] of cands) {
-        const regles = await this.chargerRegles(k);
+      for (const [i, l, pos, texte, k, deLaPartie] of cands) {
+        const regles = k ? await this.chargerRegles(k) : null;
         if (editor.getLine(i) !== l) continue; // ligne modifiée entretemps
-        const emo = emojiPour(texte, regles);
+        const emo = k ? emojiPour(k === "atcd" ? texte.split(/<br/i)[0] : texte, regles) : deLaPartie;
         if (emo) editor.replaceRange(emo + " ", { line: i, ch: pos });
       }
     } finally {
@@ -4065,7 +4399,275 @@ module.exports = class CrEmojisPlugin extends Plugin {
   }
 };
 
-module.exports._test = { lireRegles, emojiPour, CELLULE, apresBalises };
+module.exports._test = { PARTIE, sansDouble, lireRegles, emojiPour, CELLULE, apresBalises };
+
+  return module.exports;
+})();
+
+// ===== Tri des CR par date ou par type (émoji) (src/tricr.js) =====
+const module_tricr = (function () {
+  const module = { exports: {} };
+const { MarkdownView, Notice, Plugin, TFile } = require("obsidian");
+
+// Tri des CR sous les titres « CR » et « CR ancien » : par date, ou par type (émoji, dans l'ordre de la note
+// « Émojis des CR ») puis par date. Chaque titre est trié à part, mais un clic les trie tous.
+
+const TITRE_CR = /^#{1,6}\s.*(?:^|[^\p{L}])CR(?![\p{L}])/u;
+const TITRE_NOTE = /^#{1,6}\s/;
+const DEBUT_CR = /^>\s*\[![^\]]+\][+-]?\s*(.*)$/;
+const GROUPE_EMOJI = /^(\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*)/u;
+const MOIS = ["janvier", "fevrier", "mars", "avril", "mai", "juin", "juillet", "aout", "septembre", "octobre", "novembre", "decembre"];
+
+const simple = (s) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+const emojiDe = (titre) => ((titre.trim().match(GROUPE_EMOJI) || [, ""])[1]).replace(/️/g, "");
+
+// Première date du titre, en nombre aaaammjj ; null sans date. Sans année : la plus proche dans le passé
+// (une date à plus de 2 mois dans le futur est de l'année d'avant, comme dans le tableau des jours)
+function dateDuTitre(titre, aujourdhui = new Date()) {
+  const t = simple(titre);
+  const num = (a, m, j) => (m >= 1 && m <= 12 && j <= 31 ? a * 10000 + m * 100 + j : null);
+  const annee = (t.match(/\b(20\d\d)\b/) || [])[1];
+  const sansAnnee = (m, j) => {
+    if (annee) return +annee;
+    const a = aujourdhui.getFullYear();
+    return new Date(a, m - 1, j || 1) - aujourdhui > 60 * 864e5 ? a - 1 : a;
+  };
+  let x = t.match(/(?<![\d/])(\d{1,2})\/(\d{1,2})(?:\/(\d{4}|\d{2}))?(?![\d/])/);
+  if (x) return num(x[3] ? (x[3].length === 2 ? 2000 + +x[3] : +x[3]) : sansAnnee(+x[2], +x[1]), +x[2], +x[1]);
+  x = t.match(/(?<![\d/])(\d{1,2})\/(20\d\d)/);
+  if (x) return num(+x[2], +x[1], 0);
+  const k = MOIS.findIndex((m) => new RegExp("\\b" + m + "\\b").test(t));
+  return k < 0 ? null : num(sansAnnee(k + 1, 0), k + 1, 0);
+}
+
+// Ligne du premier titre CR, ou -1
+const premierTitreCR = (ls) => ls.findIndex((l) => TITRE_CR.test(l));
+
+// Texte de la note avec les CR triés (mode « date », « date-inverse » ou « emoji »), ou null si rien ne change.
+// ordre : émojis dans l'ordre voulu. seul : numéro de la ligne du seul titre à trier (tous sinon)
+function trierCR(text, mode, ordre = [], seul = -1, aujourdhui = new Date()) {
+  const nl = text.includes("\r\n") ? "\r\n" : "\n";
+  const ls = text.split(/\r?\n/);
+  const out = [];
+  for (let i = 0; i < ls.length; ) {
+    out.push(ls[i]);
+    const trier = TITRE_CR.test(ls[i]) && (seul < 0 || seul === i);
+    i++;
+    if (!trier) continue;
+    let fin = i;
+    while (fin < ls.length && !TITRE_NOTE.test(ls[fin])) fin++;
+    // Un CR va de son titre au titre de CR suivant : le texte collé sans « > » sous un encadré le suit
+    const avant = [];
+    const blocs = [];
+    for (; i < fin; i++) {
+      const m = ls[i].match(DEBUT_CR);
+      if (m) blocs.push({ titre: m[1], lignes: [ls[i]], k: blocs.length });
+      else (blocs.length ? blocs[blocs.length - 1].lignes : avant).push(ls[i]);
+    }
+    const rang = (b) => {
+      const e = emojiDe(b.titre);
+      const k = ordre.indexOf(e);
+      return e ? (k < 0 ? 900 : k) : 1000;
+    };
+    const cles = blocs.map((b) => ({ b, r: mode === "emoji" ? rang(b) : 0, e: mode === "emoji" ? emojiDe(b.titre) : "", d: dateDuTitre(b.titre, aujourdhui) ?? 99999999 }));
+    // Ordre inverse : seules les dates sont retournées, les CR sans date restent à la fin
+    const parDate = (x, y) => (mode === "date-inverse" && x.d < 99999999 && y.d < 99999999 ? y.d - x.d : x.d - y.d);
+    cles.sort((x, y) => x.r - y.r || (x.e < y.e ? -1 : x.e > y.e ? 1 : 0) || parDate(x, y) || x.b.k - y.b.k);
+    if (cles.every((c, n) => c.b.k === n)) {
+      out.push(...ls.slice(fin - avant.length - blocs.reduce((s, b) => s + b.lignes.length, 0), fin));
+      continue;
+    }
+    // Les lignes vides restent à leur place entre les CR, une au moins : deux encadrés collés n'en feraient qu'un
+    const vides = blocs.map((b) => {
+      let n = 0;
+      while (b.lignes.length > 1 && !b.lignes[b.lignes.length - 1].trim()) { b.lignes.pop(); n++; }
+      return n;
+    });
+    out.push(...avant);
+    cles.forEach((c, n) => out.push(...c.b.lignes, ...Array(Math.max(vides[n], n < cles.length - 1 || fin < ls.length ? 1 : 0)).fill("")));
+  }
+  const res = out.join(nl);
+  return res === text ? null : res;
+}
+
+module.exports = class TriCrPlugin extends Plugin {
+  onload() {
+    this.constructor.instance = this; // appelé par les boutons des titres (titres.js)
+    for (const [mode, nom] of [["date", "Trier les CR par date"], ["emoji", "Trier les CR par type (émoji), puis par date"]]) {
+      this.addCommand({
+        id: "trier-cr-" + mode,
+        name: nom,
+        checkCallback: (checking) => {
+          const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+          if (!view || !view.file) return false;
+          if (!checking) this.trier(view, view.file.path, mode);
+          return true;
+        },
+      });
+    }
+  }
+
+  async ordre() {
+    const { lireRegles } = MODULES.cremojis._test;
+    const notes = this.app.vault.getMarkdownFiles().filter((n) => n.basename === "Émojis des CR");
+    const f = notes.find((n) => n.path.startsWith("Générateur/")) || notes[0];
+    return f ? [...new Set(lireRegles(await this.app.vault.cachedRead(f)).map(([, e]) => emojiDe(e)))] : [];
+  }
+
+  async trier(view, path, mode) {
+    const ordre = await this.ordre();
+    // Par date : du plus ancien au plus récent ; déjà dans cet ordre, le même bouton l'inverse
+    let inverse = false;
+    const calcul = (t) => {
+      const r = trierCR(t, mode, ordre);
+      inverse = r === null && mode === "date";
+      return inverse ? trierCR(t, "date-inverse", ordre) : r;
+    };
+    let fait = false;
+    if (view && view.getMode() === "source" && view.editor) {
+      // Lignes entières : un remplacement coupé au caractère près peut tomber au milieu d'un émoji
+      const old = view.editor.getValue();
+      const neu = calcul(old);
+      if (neu !== null) {
+        fait = true;
+        const a = old.split("\n"), b = neu.split("\n");
+        let d = 0;
+        while (d < a.length && a[d] === b[d]) d++;
+        let fa = a.length - 1, fb = b.length - 1;
+        while (fa > d && fb > d && a[fa] === b[fb]) { fa--; fb--; }
+        view.editor.replaceRange(b.slice(d, fb + 1).join("\n"), { line: d, ch: 0 }, { line: fa, ch: a[fa].length });
+      }
+    } else {
+      const file = this.app.vault.getAbstractFileByPath(path);
+      if (!(file instanceof TFile)) return;
+      await this.app.vault.process(file, (t) => {
+        const neu = calcul(t);
+        fait = neu !== null;
+        return fait ? neu : t;
+      });
+    }
+    new Notice(!fait ? "CR déjà dans cet ordre" : mode !== "date" ? "CR triés par type" : inverse ? "CR triés du plus récent au plus ancien" : "CR triés du plus ancien au plus récent");
+  }
+};
+
+module.exports._test = { premierTitreCR, trierCR, dateDuTitre, emojiDe };
+
+  return module.exports;
+})();
+
+// ===== Boutons à droite des titres Antécédents, Traitement et CR (src/titres.js) =====
+const module_titres = (function () {
+  const module = { exports: {} };
+const { MarkdownView, Plugin, setIcon } = require("obsidian");
+
+// Boutons juste après les titres de la note, au même endroit en mode lecture et en mode modification
+// (dans les tableaux, ils bougeaient avec la largeur des colonnes et leurs clics se mêlaient à ceux du tableau) :
+// - Antécédents : trier, afficher ou masquer les boutons Copier des cases ;
+// - Traitement : trier, masquer les médicaments arrêtés, copier (mode modification ; en lecture, Copier est déjà à droite) ;
+// - CR (premier titre) : trier par date ou par type.
+
+const TITRE = /^#{1,6}\s/;
+const UNIQUE = /^\s*\|\s*\*\*\s*(Antécédents|Traitement)\s*\*\*\s*\|/;
+
+// Titres qui reçoivent des boutons : [{ ligne, sorte }], un seul par sorte, et seulement si leur tableau est au
+// format actuel (un seul tableau, titré « Antécédents » ou « Traitement »)
+function titresDe(ls) {
+  const out = [];
+  const vus = new Set();
+  const cr = MODULES.tricr._test.premierTitreCR(ls);
+  for (let i = 0; i < ls.length; i++) {
+    if (!TITRE.test(ls[i])) continue;
+    if (i === cr) { out.push({ ligne: i, sorte: "cr" }); continue; }
+    const sorte = /Antécédents/i.test(ls[i]) ? "antecedents" : /Traitement/i.test(ls[i]) ? "traitement" : "";
+    if (!sorte || vus.has(sorte)) continue;
+    for (let k = i + 1; k < ls.length && !TITRE.test(ls[k]); k++) {
+      const m = ls[k].match(UNIQUE);
+      if (!m) continue;
+      if ((m[1] === "Traitement") === (sorte === "traitement")) {
+        vus.add(sorte);
+        out.push({ ligne: i, sorte });
+      }
+      break;
+    }
+  }
+  return out;
+}
+
+module.exports = class TitresPlugin extends Plugin {
+  onload() {
+    this.register(() => document.querySelectorAll(".titre-boutons").forEach((b) => b.remove()));
+    this.registerMarkdownPostProcessor((el, ctx) => {
+      const h = el.querySelector("h1, h2, h3, h4, h5, h6");
+      const info = h && ctx.getSectionInfo(el);
+      if (!info || h.querySelector(":scope > .titre-boutons")) return;
+      const t = titresDe(info.text.split(/\r?\n/)).find((x) => x.ligne === info.lineStart);
+      if (t) h.append(this.boutons(t.sorte, ctx.sourcePath, true));
+    });
+    // Mode modification : posés par l'éditeur au bout de la ligne du titre
+    try {
+      this.registerEditorExtension(this.extension());
+    } catch (e) {
+      console.error("Outils hospit, boutons des titres en mode modification", e);
+    }
+  }
+
+  vueDe(el) {
+    return this.app.workspace.getLeavesOfType("markdown").map((l) => l.view)
+      .find((v) => v instanceof MarkdownView && v.containerEl.contains(el));
+  }
+
+  bouton(groupe, icone, nom, agir) {
+    const btn = createEl("button", { cls: "titre-bouton clickable-icon", attr: { type: "button", "aria-label": nom } });
+    setIcon(btn, icone);
+    btn.addEventListener("mousedown", (e) => e.preventDefault());
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      agir(this.vueDe(btn));
+    });
+    groupe.append(btn);
+  }
+
+  boutons(sorte, path, lecture) {
+    const groupe = createEl("span", { cls: "titre-boutons" });
+    if (sorte === "cr") {
+      const trier = (mode) => (view) => MODULES.tricr.instance.trier(view, view && view.file ? view.file.path : path, mode);
+      this.bouton(groupe, "calendar-arrow-down", "Trier les CR par date (recliquer pour inverser)", trier("date"));
+      this.bouton(groupe, "shapes", "Trier les CR par type (émoji), puis par date", trier("emoji"));
+      return groupe;
+    }
+    const nom = sorte === "traitement" ? "Traitement" : "Antécédents";
+    this.bouton(groupe, "arrow-up-narrow-wide", "Trier (par émoji, barrés en haut)", (view) => {
+      if (view && view.file) MODULES.tableaux.instance.runSort(view, view.file, (t) => (t.header.match(UNIQUE) || [])[1] === nom);
+    });
+    const filtres = MODULES.filtres;
+    filtres.prototype.addBascule.call(this, groupe, sorte === "traitement" ? "arretes" : "copies");
+    if (sorte === "traitement" && !lecture) filtres._test.copyButton(groupe, (ls) => filtres._test.traitement(ls, true), this.app, path, true);
+    return groupe;
+  }
+
+  extension() {
+    const { Decoration, ViewPlugin, WidgetType } = require("@codemirror/view");
+    const titres = this;
+    class Boutons extends WidgetType {
+      constructor(sorte) {
+        super();
+        this.sorte = sorte;
+      }
+      eq(autre) { return autre.sorte === this.sorte; }
+      toDOM() { return titres.boutons(this.sorte, "", false); }
+      ignoreEvent() { return true; }
+    }
+    const decorer = (cm) => Decoration.set(titresDe(cm.state.doc.toString().split("\n"))
+      .map((t) => Decoration.widget({ widget: new Boutons(t.sorte), side: 1 }).range(cm.state.doc.line(t.ligne + 1).to)));
+    return ViewPlugin.fromClass(class {
+      constructor(cm) { this.decorations = decorer(cm); }
+      update(u) { if (u.docChanged) this.decorations = decorer(u.view); }
+    }, { decorations: (v) => v.decorations });
+  }
+};
+
+module.exports._test = { titresDe, UNIQUE };
 
   return module.exports;
 })();
@@ -4202,7 +4804,7 @@ module.exports = class EffaceurPlugin extends Plugin {
 })();
 
 // ===== Plugin principal (src/principal.js) =====
-const MODULES = { copier: module_copier, examens: module_examens, tableaux: module_tableaux, filtres: module_filtres, replier: module_replier, pastilles: module_pastilles, couleurs: module_couleurs, cremojis: module_cremojis, effaceur: module_effaceur };
+const MODULES = { copier: module_copier, examens: module_examens, tableaux: module_tableaux, filtres: module_filtres, replier: module_replier, pastilles: module_pastilles, couleurs: module_couleurs, cremojis: module_cremojis, tricr: module_tricr, titres: module_titres, effaceur: module_effaceur };
 
 const { Modal, Notice, Plugin, apiVersion } = require("obsidian");
 

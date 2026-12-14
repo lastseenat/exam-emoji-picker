@@ -26,7 +26,8 @@ const DEFAULT_EXAMS = {
   Biochimie: [
     "CRP", "PCT", "Albumine", "Protéines", "BNP (ng/L)", "NT-proBNP", "Troponine", "Ferritine", "Fer (mg/L)", "CST (%)",
     "Transferrine", "B12 (pmol/L)", "B9 (ng/ml)", "TSH", "ASAT", "ALAT", "GGT", "PAL", "Bilirubine", "Lipase", "LDH", "CPK",
-    "Haptoglobine", "Glycémie", "HbA1c", "Calcium", "Phosphore", "Urée", "Acide urique", "Vitamine D", "EPS", "PSA",
+    "Haptoglobine", "Glycémie", "HbA1c", "Calcium", "Phosphore", "Urée", "Acide urique", "Vitamine D", "EPS", "PSA", "EAL (anomalie lipidique)",
+    "Cholestérol total", "HDL", "LDL", "Cholestérol non-HDL", "Triglycérides",
     "IgG (g/L)", "IgA", "IgM", "CLL K (mg/L)", "CLL L (mg/L)",
   ],
   Ionogramme: ["Na", "K", "Créatinine", "DFG", "Urée", "Mg", "Calcium", "Phosphore", "Chlore", "Bicarbonates"],
@@ -42,6 +43,9 @@ const DEFAULT_EXAMS = {
   Cardiologie: ["ECG", "ETT", "Holter ECG", "MAPA"],
   Échographie: ["ETT", "Échographie abdominale", "Échographie rénale", "Écho-doppler veineux", "Écho-doppler artériel", "Échographie pleurale"],
 };
+
+// Examen qui ajoute d'un coup toutes ses lignes (« EAL » tapée telle quelle aussi)
+const GROUPES = [{ re: /^EAL\b|lipidique/i, emoji: "🧪", noms: ["Cholestérol total", "HDL", "LDL", "Cholestérol non-HDL", "Triglycérides"] }];
 
 const stripVariation = (s) => (s || "").replace(/️/g, "").trim();
 const labelOfEmoji = (emoji) => {
@@ -188,6 +192,13 @@ module.exports = class ExamEmojiPickerPlugin extends Plugin {
     this.settings = Object.assign({ exams: {} }, await this.loadData());
     this.addSettingTab(new ExamSettingTab(this.app, this));
     this.setupAddButtons();
+    // + de la barre de catégories (filtres.js)
+    this.registerDomEvent(window, "outils-hospit-ajouter-examen", (e) => {
+      const { el, emoji } = e.detail || {};
+      const view = this.app.workspace.getLeavesOfType("markdown").map((l) => l.view)
+        .find((v) => v instanceof MarkdownView && v.containerEl.contains(el));
+      if (view && view.file) this.ajouterDepuisBarre(view, emoji || "");
+    });
 
     this.registerEvent(
       this.app.workspace.on("editor-change", (editor, markdownView) => {
@@ -279,6 +290,51 @@ module.exports = class ExamEmojiPickerPlugin extends Plugin {
     return [...new Set(EXAM_EMOJIS.flatMap(([, l]) => this.examsFor(l)))];
   }
 
+  ajouterDepuisBarre(view, emoji) {
+    const label = labelOfEmoji(emoji);
+    const choisir = (name) => {
+      const groupe = GROUPES.find((g) => g.re.test(name));
+      if (groupe) return void this.ecrireExamens(view, groupe.noms, groupe.emoji);
+      if (label && this.examsFor(label).includes(name)) return void this.ecrireExamens(view, [name], emoji);
+      const cat = EXAM_EMOJIS.find(([, l]) => this.examsFor(l).includes(name));
+      if (cat) return void this.ecrireExamens(view, [name], cat[0]);
+      // Examen hors liste : dans la catégorie affichée ; sans catégorie, on la demande
+      if (emoji) return void this.ecrireExamens(view, [name], emoji);
+      new ExamEmojiModal(this.app, (e) => this.ecrireExamens(view, [name], e)).open();
+    };
+    const title = label ? `${stripVariation(emoji)} ${label}` : "Tous les examens";
+    new ExamNameModal(this.app, this.examsFor(label), title, choisir, this.examsFor(null)).open();
+  }
+
+  async ecrireExamens(view, noms, emoji) {
+    // La barre donne l'émoji sans son sélecteur de variante (« ☣ ») : forme complète écrite dans la note
+    emoji = (EXAM_EMOJIS.find(([e]) => stripVariation(e) === stripVariation(emoji)) || [emoji])[0];
+    let r = null;
+    if (view.getMode() === "source" && view.editor.cm) {
+      const cm = view.editor.cm;
+      r = ajouterExamens(cm.state.doc.toString().split("\n"), noms, emoji);
+      if (r && r.ajoutes) {
+        const top = cm.scrollDOM.scrollTop;
+        cm.dispatch({ changes: { from: cm.state.doc.line(r.start + 1).from, to: cm.state.doc.line(r.end).to, insert: r.tableLines.join("\n") } });
+        requestAnimationFrame(() => {
+          if (cm.scrollDOM.scrollTop !== top) cm.scrollDOM.scrollTop = top;
+        });
+      }
+    } else {
+      await this.app.vault.process(view.file, (data) => {
+        const nl = data.includes("\r\n") ? "\r\n" : "\n";
+        const lines = data.split(/\r?\n/);
+        r = ajouterExamens(lines, noms, emoji);
+        if (!r || !r.ajoutes) return data;
+        lines.splice(r.start, r.end - r.start, ...r.tableLines);
+        return lines.join(nl);
+      });
+    }
+    if (!r) return void new Notice("Tableau des examens introuvable dans la note.");
+    if (!r.ajoutes) return void new Notice("Déjà dans le tableau.");
+    montrerCategorie(view, emoji);
+  }
+
   // ---------- Bouton + : ajoute un nom d'examen dans la deuxième colonne de la ligne ----------
 
   setupAddButtons() {
@@ -328,6 +384,13 @@ module.exports = class ExamEmojiPickerPlugin extends Plugin {
     // Examen d'une autre catégorie (Hémocultures choisies depuis le + de 🧪, ou depuis la ligne vide) : rangé dans
     // sa propre catégorie, créée au besoin ; il partait sinon dans la catégorie de la ligne cliquée
     const choisir = (name) => {
+      const groupe = GROUPES.find((g) => g.re.test(name));
+      if (groupe) {
+        const ici = stripVariation(emoji) === groupe.emoji;
+        this.insertExam(target, groupe.noms, ici ? null : groupe.emoji);
+        if (!ici) new Notice(`Bilan lipidique ajouté dans ${groupe.emoji} Biochimie`);
+        return;
+      }
       let cible = null;
       if (!(label && this.examsFor(label).includes(name))) {
         const cat = EXAM_EMOJIS.find(([, l]) => this.examsFor(l).includes(name));
@@ -403,7 +466,7 @@ module.exports = class ExamEmojiPickerPlugin extends Plugin {
     if (view.getMode() === "source" && view.editor.cm) {
       const cm = view.editor.cm;
       const lines = cm.state.doc.toString().split("\n");
-      const result = addExamToTable(lines, line, name, cible);
+      const result = addExams(lines, line, name, cible);
       if (!result) return;
       // Seul le tableau est réécrit, sans déplacer l'écran ni le curseur
       const top = cm.scrollDOM.scrollTop;
@@ -426,7 +489,7 @@ module.exports = class ExamEmojiPickerPlugin extends Plugin {
     await this.app.vault.process(view.file, (data) => {
       const crlf = data.includes("\r\n");
       const lines = data.replace(/\r\n/g, "\n").split("\n");
-      const result = addExamToTable(lines, line, name, cible);
+      const result = addExams(lines, line, name, cible);
       if (!result) return data;
       emoji = result.emoji;
       lines.splice(result.start, result.end - result.start, ...result.tableLines);
@@ -531,9 +594,81 @@ function addExamToTable(lines, rowLine, name, emojiCible = null) {
   return { start, end, tableLines: rows.map(joinRow), emoji };
 }
 
+// ---------- Tableau sans colonne d'émojis : « | Examen | 04/12 | », la catégorie est l'émoji écrit devant le nom ----------
+
+const emojiDebut = (s) => ((s || "").match(/^[\s*_~=]*(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)/u) || [, ""])[1];
+
+// Retire l'ancienne première colonne (bouton émoji, « ^ ») et les lignes entièrement vides. Une ligne sans émoji devant
+// son nom reçoit celui de sa catégorie, que seule la colonne retirée disait
+function retirerColonne(rows) {
+  if ((rows[0].cells[0] || "").replace(EXAM_BUTTON_PATTERN, "").trim() || rows[0].cells[1] !== LABEL_HEADER) return rows;
+  let cat = "";
+  const out = [];
+  rows.forEach((r, k) => {
+    const [tete, ...cells] = r.cells;
+    const bouton = tete.match(EXAM_BUTTON_PATTERN);
+    if (bouton) cat = bouton[1].trim();
+    if (k > 1) {
+      if (cells.every((c) => !c)) return;
+      if (cells[0] && !emojiDebut(cells[0]) && cat) cells[0] = cat + " " + cells[0];
+    }
+    out.push({ ...r, cells });
+  });
+  return out;
+}
+
+function ajouterExamens(lines, noms, emoji) {
+  const start = lines.findIndex((l, i) => TABLE_LINE.test(l) && (splitRow(l) || { cells: [] }).cells.slice(0, 2).includes(LABEL_HEADER) && TABLE_LINE.test(lines[i + 1] || ""));
+  if (start < 0) return null;
+  let end = start + 1;
+  while (end < lines.length && TABLE_LINE.test(lines[end])) end++;
+  const rows = retirerColonne(lines.slice(start, end).map(splitRow)).filter((r, k) => k < 2 || r.cells.some((c) => c));
+  const nu = (s) => normalize((s || "").replace(/\p{Extended_Pictographic}|\uFE0F|\([^)]*\)/gu, "")).trim();
+  const col = rows[0].cells.indexOf(LABEL_HEADER);
+  let ajoutes = 0;
+  for (const nom of noms) {
+    if (rows.some((r, k) => k > 1 && nu(r.cells[col]) === nu(nom))) continue;
+    // Après la dernière ligne de la catégorie (une ligne sans émoji suit celle du dessus), sinon en bas
+    let cat = "";
+    let apres = -1;
+    rows.forEach((r, k) => {
+      if (k < 2) return;
+      cat = emojiDebut(r.cells[col]) || cat;
+      if (stripVariation(cat) === stripVariation(emoji)) apres = k;
+    });
+    const cells = Array(rows[0].cells.length).fill("");
+    cells[col] = emoji + " " + nom;
+    rows.splice(apres < 0 ? rows.length : apres + 1, 0, { prefix: rows[0].prefix, cells, trail: "|" });
+    ajoutes++;
+  }
+  return { start, end, tableLines: rows.map(joinRow), ajoutes };
+}
+
+// Un examen, ou plusieurs à la suite (bilan lipidique) ; dans ce cas, ceux déjà présents dans le tableau ne sont pas répétés
+function addExams(lines, rowLine, noms, emojiCible) {
+  if (!Array.isArray(noms)) return addExamToTable(lines, rowLine, noms, emojiCible);
+  const nu = (s) => normalize((s || "").replace(/\p{Extended_Pictographic}|\uFE0F|\([^)]*\)/gu, "")).trim();
+  let ls = lines;
+  let res = null;
+  let fin = 0;
+  for (const nom of noms) {
+    let a = rowLine, b = rowLine;
+    while (a > 0 && TABLE_LINE.test(ls[a - 1])) a--;
+    while (b < ls.length && TABLE_LINE.test(ls[b])) b++;
+    if (ls.slice(a, b).some((l) => nu((splitRow(l) || { cells: [] }).cells[1]) === nu(nom))) continue;
+    const r = addExamToTable(ls, rowLine, nom, emojiCible);
+    if (!r) return null;
+    if (!res) fin = r.end; // fin du tableau dans la note d'origine
+    ls = [...ls.slice(0, r.start), ...r.tableLines, ...ls.slice(r.end)];
+    res = r;
+  }
+  return res && { ...res, end: fin };
+}
+
 function addPickersToExamRows(source) {
   const lines = source.split("\n");
   let inExamTable = false;
+  let sansColonne = false; // tableau dont la première colonne est « Examen » : pas de bouton émoji
   let changed = false;
 
   for (let index = 0; index < lines.length; index += 1) {
@@ -561,7 +696,11 @@ function addPickersToExamRows(source) {
     }
 
     // Ligne d'en-tête (suivie du séparateur) : pas de bouton, il n'y servait à rien (case en haut à gauche)
-    if (/^\s*\|\s*:?-{3,}/.test(lines[index + 1] || "")) continue;
+    if (/^\s*\|\s*:?-{3,}/.test(lines[index + 1] || "")) {
+      sansColonne = /^\s*\|\s*Examen\s*\|/.test(line);
+      continue;
+    }
+    if (sansColonne) continue;
 
     // Add the picker only when the first cell of a new row is empty.
     const updatedLine = line.replace(/^(\s*\|)\s*(?=\|)/, `$1 ${EXAM_BUTTON_HTML} `);
@@ -591,4 +730,4 @@ function replaceExamButtonAt(source, targetIndex, emoji) {
   return replaced ? updated : source;
 }
 
-module.exports._internals = { addExamToTable, labelOfEmoji, emojiOf, ExamNameModal };
+module.exports._internals = { ajouterExamens, retirerColonne, splitRow, joinRow, addPickersToExamRows, addExams, addExamToTable, labelOfEmoji, emojiOf, ExamNameModal };
