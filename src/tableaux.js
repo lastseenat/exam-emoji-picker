@@ -482,6 +482,21 @@ module.exports = class StruckRowsFirstPlugin extends Plugin {
       if (proto.getClosestCell === remplacant) proto.getClosestCell = origine;
     });
 
+    // Ligne ajoutée avec le + d'Obsidian : le tableau est redessiné, puis la note défile jusqu'à la nouvelle case. Les
+    // traitements arrêtés étaient encore visibles à cet instant et la repoussaient plus bas : masqués dès le redessin
+    const dessin = proto.render;
+    if (typeof dessin === "function") {
+      const dessinMasque = function (...args) {
+        const r = dessin.apply(this, args);
+        if (this.tableEl) MODULES.filtres._test.marquerArretes(this.tableEl);
+        return r;
+      };
+      proto.render = dessinMasque;
+      this.register(() => {
+        if (proto.render === dessinMasque) proto.render = dessin;
+      });
+    }
+
     // Au relâchement, la case passe en édition et Obsidian y replace la sélection d'après la position à l'écran. Dans un
     // tableau qui défile dans son cadre, la case vient de bouger et de changer de largeur : un autre texte était pris.
     // La case est remise à sa place, et la sélection retrouvée par son texte (par la position si le texte diffère)

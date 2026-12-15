@@ -443,6 +443,14 @@ const BASCULES = {
   arretes: { cls: "traitements-arretes-masques", icones: ["eye", "eye-off"], noms: ["Masquer les traitements arrêtés", "Afficher les traitements arrêtés"] },
 };
 
+// Lignes des traitements arrêtés (barrés) d'un tableau Traitement, masquées ou non par le bouton du titre
+function marquerArretes(table) {
+  const head = enteteDe(table);
+  const titre = head && head.children[0] ? label(head.children[0].textContent) : "";
+  if (!/^Traitement( habituel| actuel)?$/i.test(titre)) return;
+  for (const tr of corpsDe(table)) tr.classList.toggle("traitement-arrete", caseBarree(tr.children[0]));
+}
+
 // Première case entièrement barrée : tout son texte (émoji compris) est dans un passage barré
 function caseBarree(cell) {
   if (!cell) return false;
@@ -686,7 +694,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
       const actuel = !/habituel/i.test(titre); // « Traitement » seul (tableau unique) : médicaments en cours, non barrés
       // Tableau unique : ses boutons sont à droite du titre (titres.js) ; anciens tableaux habituel / actuel : un Copier chacun
       if (!/^Traitement$/i.test(titre)) copyButton(headCells[0], (ls) => traitement(ls, actuel), this.app, path);
-      for (const tr of corpsDe(table)) tr.classList.toggle("traitement-arrete", caseBarree(tr.children[0]));
+      marquerArretes(table);
       return;
     }
     const ex = headCells.findIndex((c) => textOf(c) === "Examen");
@@ -1027,4 +1035,4 @@ module.exports = class ExamFiltresPlugin extends Plugin {
   }
 };
 
-module.exports._test = { copyButton, PARTIES, antecedentCase, ligneAntecedent, categorize, corpsDe, texteDe, jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };
+module.exports._test = { marquerArretes, copyButton, PARTIES, antecedentCase, ligneAntecedent, categorize, corpsDe, texteDe, jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };
