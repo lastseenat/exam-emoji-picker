@@ -5066,7 +5066,15 @@ const MAJ = "A-ZÀ-ÖØ-Þ";
 const NOM = `[${MAJ}][${MAJ}'’-]+(?:\\s+[${MAJ}][${MAJ}'’-]+)*,?\\s+[${MAJ}][a-zß-öø-ÿ'’]+(?:-[${MAJ}][a-zß-öø-ÿ'’]+)?`;
 const BORD = `(?:${NOM}|\\S+?)`;
 
-function construireRegex(terme) {
+const echapper = (p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// Majuscules et minuscules indifférentes, pour le texte du terme seulement (les noms gardent les leurs)
+const sansCasse = (p) => Array.from(p, (c) => {
+  const bas = c.toLowerCase(), haut = c.toUpperCase();
+  return bas !== haut && haut.length === 1 ? `[${bas}${haut}]` : echapper(c);
+}).join("");
+
+// souple : terme entier, sans tenir compte de la casse, « né » valant aussi « née NOMDENAISSANCE »
+function construireRegex(terme, souple) {
   const parties = terme.trim().split(/(X+|\s+)/).filter((p) => p !== "");
   const motif = parties.map((p, i) => {
     if (p === "X") return "\\d+";
@@ -5075,7 +5083,9 @@ function construireRegex(terme) {
       return i === 0 ? BORD : "[^\\n]{1,60}?";
     }
     if (/^\s+$/.test(p)) return ":?\\s+";
-    return p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (!souple) return echapper(p);
+    if (/^né$/i.test(p)) return `${sansCasse(p)}(?:e|\\(e\\))?(?:\\s+[${MAJ}][${MAJ}'’-]*(?![\\p{L}]))*`;
+    return sansCasse(p);
   }).join("");
   // Bornes : pas d'effacement au milieu d'un mot
   return new RegExp("(?<![\\p{L}\\d])" + motif + "(?![\\p{L}\\d])", "gu");
@@ -5112,7 +5122,7 @@ function morceaux(texte, terme, compter) {
 
 function effacer(texte, termes) {
   let total = 0;
-  for (const t of termes) texte = texte.replace(construireRegex(t), () => { total++; return " "; });
+  for (const t of termes) texte = texte.replace(construireRegex(t, true), () => { total++; return " "; });
   for (const t of termes) texte = morceaux(texte, t, () => total++);
   if (total) texte = texte.replace(/[ \t]{2,}/g, " ").replace(/^[ \t]+|[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n");
   return { texte, total };
