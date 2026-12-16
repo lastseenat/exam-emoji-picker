@@ -3014,6 +3014,50 @@ const BASCULES = {
 };
 
 // Lignes des traitements arrêtés (barrés) d'un tableau Traitement, masquées ou non par le bouton du titre
+// Hauteur du texte et des boutons d'une case (en mode modification, le texte est dans .table-cell-wrapper)
+function hauteurContenu(td) {
+  const range = td.ownerDocument.createRange();
+  let haut = Infinity, bas = -Infinity;
+  for (const n of td.childNodes) {
+    // Éléments posés par-dessus la case (poignées, pastille fantôme) : hors du texte
+    if (n.nodeType === 1 && td.ownerDocument.defaultView.getComputedStyle(n).position === "absolute") continue;
+    if (n.nodeType === 1 && n.matches(".table-cell-wrapper")) range.selectNodeContents(n);
+    else range.selectNode(n);
+    const r = range.getBoundingClientRect();
+    if (!r.height) continue;
+    haut = Math.min(haut, r.top);
+    bas = Math.max(bas, r.bottom);
+  }
+  return bas > haut ? bas - haut : 0;
+}
+
+// Tableau des jours : quand le haut d'une case Date très haute passe sous l'en-tête (défilement du tableau ou de la
+// note), la date descend avec la lecture, sans jamais dépasser le bas de sa case. Fait par une marge intérieure en
+// haut de la case : rien n'est déplacé dans le tableau, et la hauteur de la ligne ne change pas.
+function suivreDates(table, hautNote) {
+  const th = table.querySelector("thead th") || table.querySelector("tr > th");
+  if (!th) return;
+  const limite = Math.max(th.getBoundingClientRect().bottom, hautNote + th.offsetHeight);
+  for (const tr of corpsDe(table)) {
+    const td = tr.children[0];
+    if (!td || td.tagName !== "TD") continue;
+    const avant = Number(td.dataset.dateDecale) || 0;
+    const r = td.getBoundingClientRect();
+    let dec = 0;
+    if (r.top < limite && r.bottom > limite) {
+      const marge = parseFloat(td.ownerDocument.defaultView.getComputedStyle(td).paddingTop) - avant;
+      const libre = r.height - hauteurContenu(td) - 2 * marge - 2;
+      dec = Math.round(Math.max(0, Math.min(limite - r.top, libre)));
+      if (dec === avant) continue;
+      td.style.paddingTop = dec ? marge + dec + "px" : "";
+    } else {
+      if (!avant) continue;
+      td.style.paddingTop = "";
+    }
+    td.dataset.dateDecale = dec;
+  }
+}
+
 function marquerArretes(table) {
   const head = enteteDe(table);
   const titre = head && head.children[0] ? label(head.children[0].textContent) : "";
@@ -3135,6 +3179,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
           const max = Math.max(0, table.clientHeight - (entete ? entete.offsetHeight : 0));
           const dec = Math.round(Math.min(Math.max(0, haut - t.top), max)) + "px";
           if (table.style.getPropertyValue("--entete-decalage") !== dec) table.style.setProperty("--entete-decalage", dec);
+          if (table.classList.contains("tableau-jours")) suivreDates(table, haut);
           // Mode modification : la colonne Examen (et la case émoji) ne peut pas y être collante (le cadre qui défile
           // de gauche à droite est autour du tableau) ; elle est décalée du défilement horizontal, voir filtres.css
           // Décalage = ce qu'il faut pour amener la colonne au bord gauche visible du cadre qui défile (marge intérieure
@@ -3179,6 +3224,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
     document.querySelectorAll(".exam-filtre-barre, .tableau-copier, .tableau-bascule").forEach((b) => b.remove());
     for (const b of Object.values(BASCULES)) document.body.classList.remove(b.cls);
     document.querySelectorAll(".traitement-arrete").forEach((r) => r.classList.remove("traitement-arrete"));
+    document.querySelectorAll("td[data-date-decale]").forEach((td) => { td.style.paddingTop = ""; delete td.dataset.dateDecale; });
     document.querySelectorAll("table.tableau-jours").forEach((t) => t.classList.remove("tableau-jours"));
     document.querySelectorAll("table.exam-filtrable").forEach((t) => {
       t.classList.remove("exam-filtrable");
@@ -4715,7 +4761,8 @@ const { MarkdownView, Plugin, setIcon } = require("obsidian");
 // (dans les tableaux, ils bougeaient avec la largeur des colonnes et leurs clics se mêlaient à ceux du tableau) :
 // - Antécédents : trier, afficher ou masquer les boutons Copier des cases ;
 // - Traitement : trier, masquer les médicaments arrêtés, copier (mode modification ; en lecture, Copier est déjà à droite) ;
-// - CR (premier titre) : trier par date ou par type.
+// - CR (premier titre) : trier par date ou par type ;
+// - chaque question sous « ## Analyse » : « Lu », qui la range dans la note Questions de la semaine (lu.js).
 
 const TITRE = /^#{1,6}\s/;
 const UNIQUE = /^\s*\|\s*\*\*\s*(Antécédents|Traitement)\s*\*\*\s*\|/;
@@ -4726,8 +4773,10 @@ function titresDe(ls) {
   const out = [];
   const vus = new Set();
   const cr = MODULES.tricr._test.premierTitreCR(ls);
+  const lu = new Set(MODULES.lu._test.questions(ls));
   for (let i = 0; i < ls.length; i++) {
     if (!TITRE.test(ls[i])) continue;
+    if (lu.has(i)) { out.push({ ligne: i, sorte: "lu", titre: ls[i] }); continue; }
     if (i === cr) { out.push({ ligne: i, sorte: "cr" }); continue; }
     const sorte = /Antécédents/i.test(ls[i]) ? "antecedents" : /Traitement/i.test(ls[i]) ? "traitement" : "";
     if (!sorte || vus.has(sorte)) continue;
@@ -4752,7 +4801,7 @@ module.exports = class TitresPlugin extends Plugin {
       const info = h && ctx.getSectionInfo(el);
       if (!info || h.querySelector(":scope > .titre-boutons")) return;
       const t = titresDe(info.text.split(/\r?\n/)).find((x) => x.ligne === info.lineStart);
-      if (t) h.append(this.boutons(t.sorte, ctx.sourcePath, true));
+      if (t) h.append(this.boutons(t.sorte, ctx.sourcePath, true, t.titre));
     });
     // Mode modification : posés par l'éditeur au bout de la ligne du titre
     try {
@@ -4779,8 +4828,14 @@ module.exports = class TitresPlugin extends Plugin {
     groupe.append(btn);
   }
 
-  boutons(sorte, path, lecture) {
+  boutons(sorte, path, lecture, titre) {
     const groupe = createEl("span", { cls: "titre-boutons" });
+    if (sorte === "lu") {
+      this.bouton(groupe, "check", "Lu : ranger dans la note Questions de la semaine", (view) => MODULES.lu.instance.lu(view, titre));
+      groupe.firstChild.classList.add("bouton-lu");
+      groupe.firstChild.createSpan({ text: "Lu" });
+      return groupe;
+    }
     if (sorte === "cr") {
       const trier = (mode) => (view) => MODULES.tricr.instance.trier(view, view && view.file ? view.file.path : path, mode);
       this.bouton(groupe, "calendar-arrow-down", "Trier les CR par date (recliquer pour inverser)", trier("date"));
@@ -4801,16 +4856,17 @@ module.exports = class TitresPlugin extends Plugin {
     const { Decoration, ViewPlugin, WidgetType } = require("@codemirror/view");
     const titres = this;
     class Boutons extends WidgetType {
-      constructor(sorte) {
+      constructor(sorte, titre) {
         super();
         this.sorte = sorte;
+        this.titre = titre;
       }
-      eq(autre) { return autre.sorte === this.sorte; }
-      toDOM() { return titres.boutons(this.sorte, "", false); }
+      eq(autre) { return autre.sorte === this.sorte && autre.titre === this.titre; }
+      toDOM() { return titres.boutons(this.sorte, "", false, this.titre); }
       ignoreEvent() { return true; }
     }
     const decorer = (cm) => Decoration.set(titresDe(cm.state.doc.toString().split("\n"))
-      .map((t) => Decoration.widget({ widget: new Boutons(t.sorte), side: 1 }).range(cm.state.doc.line(t.ligne + 1).to)));
+      .map((t) => Decoration.widget({ widget: new Boutons(t.sorte, t.titre), side: 1 }).range(cm.state.doc.line(t.ligne + 1).to)));
     return ViewPlugin.fromClass(class {
       constructor(cm) { this.decorations = decorer(cm); }
       update(u) { if (u.docChanged) this.decorations = decorer(u.view); }
@@ -4819,6 +4875,173 @@ module.exports = class TitresPlugin extends Plugin {
 };
 
 module.exports._test = { titresDe, UNIQUE };
+
+  return module.exports;
+})();
+
+// ===== Bouton « Lu » : range une question d'analyse dans la note Questions de la semaine (src/lu.js) =====
+const module_lu = (function () {
+  const module = { exports: {} };
+const { Plugin, Notice } = require("obsidian");
+
+// Notes d'analyse : bouton « Lu » à droite de chaque question (### sous « ## Analyse », posé par titres.js).
+// La question part à la fin du bloc du patient dans la note Questions de la semaine, avec ses sources, puis
+// disparaît de la note d'analyse.
+
+const DOSSIER = "Questions";
+const DEF = /^\[\^([^\]]+)\]:\s?(.*)$/;
+const REF = /\[\^([^\]]+)\](?!:)/g;
+const MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
+
+// « Questions semaine du 14 au 20 décembre 2026 » (lundi au dimanche)
+function nomSemaine(date) {
+  const lundi = new Date(date.getFullYear(), date.getMonth(), date.getDate() - ((date.getDay() + 6) % 7), 12);
+  const dim = new Date(lundi.getFullYear(), lundi.getMonth(), lundi.getDate() + 6, 12);
+  const jour = (d) => (d.getDate() === 1 ? "1er" : String(d.getDate()));
+  let debut = jour(lundi);
+  if (lundi.getMonth() !== dim.getMonth()) debut += " " + MOIS[lundi.getMonth()];
+  if (lundi.getFullYear() !== dim.getFullYear()) debut += " " + lundi.getFullYear();
+  return `Questions semaine du ${debut} au ${jour(dim)} ${MOIS[dim.getMonth()]} ${dim.getFullYear()}`;
+}
+
+// Patient : premier mot du nom de la note, sans le numéro de chambre
+const patientDe = (nom) => (nom.replace(/^\d+[A-Za-z]?\s+/, "").split(/\s+/)[0] || nom);
+
+// Titre d'une question tel qu'il part dans la note Questions : sans numéro ni surlignage
+const titreNet = (ligne) => ligne.replace(/^###\s+/, "").replace(/==/g, "").replace(/^\d+\.\s*/, "").trim();
+
+// Lignes des titres de question (### après « ## Analyse »)
+function questions(ls) {
+  const out = [];
+  let dedans = false;
+  for (let i = 0; i < ls.length; i++) {
+    if (/^#{1,2}\s/.test(ls[i])) dedans = /^##\s+(==)?Analyse(==)?\s*$/.test(ls[i]);
+    else if (dedans && /^###\s/.test(ls[i])) out.push(i);
+  }
+  return out;
+}
+
+const sansVidesAutour = (ls) => {
+  let a = 0, b = ls.length;
+  while (a < b && !ls[a].trim()) a++;
+  while (b > a && !ls[b - 1].trim()) b--;
+  return ls.slice(a, b);
+};
+
+const refsDe = (texte) => [...new Set([...texte.matchAll(REF)].map((m) => m[1]))];
+
+// Retire la question titrée `ligneTitre` : { reste, titre, corps, defs: Map(id -> texte) } ou null
+function extraire(texte, ligneTitre) {
+  const ls = texte.split("\n");
+  const debut = questions(ls).find((i) => ls[i].trim() === ligneTitre.trim());
+  if (debut === undefined) return null;
+  let fin = debut + 1;
+  while (fin < ls.length && !/^#{1,3}\s/.test(ls[fin])) fin++;
+  const section = ls.slice(debut + 1, fin);
+  const gardees = section.filter((l) => DEF.test(l)); // les sources restent en bas de la note
+  const corps = sansVidesAutour(section.filter((l) => !DEF.test(l))).map((l) => l.replace(/==/g, ""));
+  const defs = new Map();
+  for (const l of ls) {
+    const m = l.match(DEF);
+    if (m) defs.set(m[1], m[2].trim());
+  }
+  const utiles = new Map(refsDe(corps.join("\n")).filter((id) => defs.has(id)).map((id) => [id, defs.get(id)]));
+  const avant = ls.slice(0, debut);
+  const apres = [...gardees, ...ls.slice(fin)];
+  let reste = [...avant, ...apres];
+  // Sources qui ne servent plus qu'à la question partie
+  const encore = new Set(refsDe(reste.join("\n")));
+  reste = reste.filter((l) => {
+    const m = l.match(DEF);
+    return !(m && utiles.has(m[1]) && !encore.has(m[1]));
+  });
+  return { reste: reste.join("\n").replace(/\n{3,}/g, "\n\n"), titre: titreNet(ls[debut]), corps: corps.join("\n"), defs: utiles };
+}
+
+// Ajoute la question à la fin du bloc « ## patient » de la note Questions (bloc créé au besoin)
+function inserer(cible, patient, q) {
+  const ls = cible.replace(/\s+$/, "").split("\n");
+  if (ls.length === 1 && !ls[0]) ls.pop();
+  const existantes = new Map();
+  for (const l of ls) {
+    const m = l.match(DEF);
+    if (m) existantes.set(m[1], m[2].trim());
+  }
+  let corps = q.corps;
+  const nouvelles = [];
+  let libre = Math.max(0, ...[...existantes.keys(), ...q.defs.keys()].map(Number).filter(Number.isFinite));
+  const renommer = new Map();
+  for (const [id, def] of q.defs) {
+    if (existantes.get(id) === def) continue;
+    let nid = id;
+    if (existantes.has(id)) {
+      const meme = [...existantes].find(([, d]) => d === def);
+      nid = meme ? meme[0] : String(++libre);
+      renommer.set(id, nid);
+      if (meme) continue;
+    }
+    nouvelles.push(`[^${nid}]: ${def}`);
+  }
+  corps = corps.replace(REF, (m, id) => (renommer.has(id) ? `[^${renommer.get(id)}]` : m));
+
+  let debut = ls.findIndex((l) => l.trim() === "## " + patient);
+  if (debut < 0) {
+    if (ls.length) ls.push("");
+    debut = ls.length;
+    ls.push("## " + patient);
+  }
+  let fin = debut + 1;
+  while (fin < ls.length && !/^##\s/.test(ls[fin])) fin++;
+  const bloc = ls.slice(debut, fin);
+  const texte = sansVidesAutour(bloc.filter((l) => !DEF.test(l)));
+  const section = `### ${q.titre}\n\n${corps}`;
+  const deja = texte.join("\n").includes(section);
+  const defs = [...bloc.filter((l) => DEF.test(l)), ...nouvelles];
+  const neuf = [...texte, ...(deja ? [] : ["", ...section.split("\n")]), ...(defs.length ? ["", ...defs] : [])];
+  return [...ls.slice(0, debut), ...neuf, ...(fin < ls.length ? [""] : []), ...ls.slice(fin)].join("\n") + "\n";
+}
+
+module.exports = class LuPlugin extends Plugin {
+  onload() {
+    this.enCours = false;
+    module.exports.instance = this;
+  }
+
+  async lu(view, ligneTitre) {
+    const file = view && view.file;
+    if (!file || this.enCours) return;
+    this.enCours = true;
+    try {
+      const { vault } = this.app;
+      if (view.getMode() === "source") await view.save();
+      const lf = (t) => t.replace(/\r\n/g, "\n");
+      const q = extraire(lf(await vault.read(file)), ligneTitre);
+      if (!q) return void new Notice("Question introuvable dans la note, rien n'a été déplacé");
+      // La question est d'abord écrite dans la note Questions, puis seulement retirée de la note d'analyse
+      const nom = nomSemaine(new Date());
+      const chemin = `${DOSSIER}/${nom}.md`;
+      const patient = patientDe(file.basename);
+      if (!vault.getAbstractFileByPath(DOSSIER)) await vault.createFolder(DOSSIER);
+      const cible = vault.getAbstractFileByPath(chemin);
+      if (cible) await vault.process(cible, (t) => inserer(lf(t), patient, q));
+      else await vault.create(chemin, inserer("", patient, q));
+      const ecrit = lf(await vault.adapter.read(chemin));
+      if (!ecrit.includes("### " + q.titre)) return void new Notice("Écriture dans la note Questions non confirmée, la question reste ici");
+      await vault.process(file, (t) => {
+        const r = extraire(lf(t), ligneTitre);
+        return r ? r.reste : t;
+      });
+      new Notice(`Question rangée dans « ${nom} »`);
+    } catch (e) {
+      console.error("Outils hospit, bouton Lu", e);
+      new Notice("Bouton Lu : " + e.message);
+    } finally {
+      this.enCours = false;
+    }
+  }
+};
+
+module.exports._test = { nomSemaine, patientDe, questions, extraire, inserer };
 
   return module.exports;
 })();
@@ -4955,7 +5178,7 @@ module.exports = class EffaceurPlugin extends Plugin {
 })();
 
 // ===== Plugin principal (src/principal.js) =====
-const MODULES = { copier: module_copier, examens: module_examens, tableaux: module_tableaux, filtres: module_filtres, replier: module_replier, pastilles: module_pastilles, couleurs: module_couleurs, cremojis: module_cremojis, tricr: module_tricr, titres: module_titres, effaceur: module_effaceur };
+const MODULES = { copier: module_copier, examens: module_examens, tableaux: module_tableaux, filtres: module_filtres, replier: module_replier, pastilles: module_pastilles, couleurs: module_couleurs, cremojis: module_cremojis, tricr: module_tricr, titres: module_titres, lu: module_lu, effaceur: module_effaceur };
 
 const { Modal, Notice, Plugin, apiVersion } = require("obsidian");
 

@@ -4,7 +4,8 @@ const { MarkdownView, Plugin, setIcon } = require("obsidian");
 // (dans les tableaux, ils bougeaient avec la largeur des colonnes et leurs clics se mêlaient à ceux du tableau) :
 // - Antécédents : trier, afficher ou masquer les boutons Copier des cases ;
 // - Traitement : trier, masquer les médicaments arrêtés, copier (mode modification ; en lecture, Copier est déjà à droite) ;
-// - CR (premier titre) : trier par date ou par type.
+// - CR (premier titre) : trier par date ou par type ;
+// - chaque question sous « ## Analyse » : « Lu », qui la range dans la note Questions de la semaine (lu.js).
 
 const TITRE = /^#{1,6}\s/;
 const UNIQUE = /^\s*\|\s*\*\*\s*(Antécédents|Traitement)\s*\*\*\s*\|/;
@@ -15,8 +16,10 @@ function titresDe(ls) {
   const out = [];
   const vus = new Set();
   const cr = MODULES.tricr._test.premierTitreCR(ls);
+  const lu = new Set(MODULES.lu._test.questions(ls));
   for (let i = 0; i < ls.length; i++) {
     if (!TITRE.test(ls[i])) continue;
+    if (lu.has(i)) { out.push({ ligne: i, sorte: "lu", titre: ls[i] }); continue; }
     if (i === cr) { out.push({ ligne: i, sorte: "cr" }); continue; }
     const sorte = /Antécédents/i.test(ls[i]) ? "antecedents" : /Traitement/i.test(ls[i]) ? "traitement" : "";
     if (!sorte || vus.has(sorte)) continue;
@@ -41,7 +44,7 @@ module.exports = class TitresPlugin extends Plugin {
       const info = h && ctx.getSectionInfo(el);
       if (!info || h.querySelector(":scope > .titre-boutons")) return;
       const t = titresDe(info.text.split(/\r?\n/)).find((x) => x.ligne === info.lineStart);
-      if (t) h.append(this.boutons(t.sorte, ctx.sourcePath, true));
+      if (t) h.append(this.boutons(t.sorte, ctx.sourcePath, true, t.titre));
     });
     // Mode modification : posés par l'éditeur au bout de la ligne du titre
     try {
@@ -68,8 +71,14 @@ module.exports = class TitresPlugin extends Plugin {
     groupe.append(btn);
   }
 
-  boutons(sorte, path, lecture) {
+  boutons(sorte, path, lecture, titre) {
     const groupe = createEl("span", { cls: "titre-boutons" });
+    if (sorte === "lu") {
+      this.bouton(groupe, "check", "Lu : ranger dans la note Questions de la semaine", (view) => MODULES.lu.instance.lu(view, titre));
+      groupe.firstChild.classList.add("bouton-lu");
+      groupe.firstChild.createSpan({ text: "Lu" });
+      return groupe;
+    }
     if (sorte === "cr") {
       const trier = (mode) => (view) => MODULES.tricr.instance.trier(view, view && view.file ? view.file.path : path, mode);
       this.bouton(groupe, "calendar-arrow-down", "Trier les CR par date (recliquer pour inverser)", trier("date"));
@@ -90,16 +99,17 @@ module.exports = class TitresPlugin extends Plugin {
     const { Decoration, ViewPlugin, WidgetType } = require("@codemirror/view");
     const titres = this;
     class Boutons extends WidgetType {
-      constructor(sorte) {
+      constructor(sorte, titre) {
         super();
         this.sorte = sorte;
+        this.titre = titre;
       }
-      eq(autre) { return autre.sorte === this.sorte; }
-      toDOM() { return titres.boutons(this.sorte, "", false); }
+      eq(autre) { return autre.sorte === this.sorte && autre.titre === this.titre; }
+      toDOM() { return titres.boutons(this.sorte, "", false, this.titre); }
       ignoreEvent() { return true; }
     }
     const decorer = (cm) => Decoration.set(titresDe(cm.state.doc.toString().split("\n"))
-      .map((t) => Decoration.widget({ widget: new Boutons(t.sorte), side: 1 }).range(cm.state.doc.line(t.ligne + 1).to)));
+      .map((t) => Decoration.widget({ widget: new Boutons(t.sorte, t.titre), side: 1 }).range(cm.state.doc.line(t.ligne + 1).to)));
     return ViewPlugin.fromClass(class {
       constructor(cm) { this.decorations = decorer(cm); }
       update(u) { if (u.docChanged) this.decorations = decorer(u.view); }

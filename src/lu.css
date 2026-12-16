@@ -1,0 +1,11 @@
+/* Bouton « Lu » à droite de chaque question d'analyse : libellé visible, les titres longs passent à la ligne avant lui */
+.titre-boutons > button.clickable-icon.bouton-lu {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  white-space: nowrap;
+  width: auto;
+  font-size: var(--font-ui-small);
+  font-weight: normal;
+  border: 1px solid var(--background-modifier-border);
+}

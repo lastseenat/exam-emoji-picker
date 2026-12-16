@@ -166,6 +166,13 @@ table.tableau-jours thead th:last-child {
 .exam-ajout-colonne:hover { color: var(--text-accent); border-color: var(--interactive-accent); }
 .markdown-reading-view .exam-ajout-colonne { display: none; }
 
+/* Mode modification : le texte de la case Date prenait toute la hauteur de la case, le jour de la semaine tombait
+   sous la ligne et la date ne pouvait pas descendre avec la lecture */
+table.tableau-jours td:first-child > .table-cell-wrapper {
+  height: auto !important;
+  min-height: 0 !important;
+}
+
 /* Jour de la semaine sous la date du tableau des jours (ajouté à l'affichage) */
 .jour-semaine {
   font-size: 0.78em;

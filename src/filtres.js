@@ -444,6 +444,50 @@ const BASCULES = {
 };
 
 // Lignes des traitements arrêtés (barrés) d'un tableau Traitement, masquées ou non par le bouton du titre
+// Hauteur du texte et des boutons d'une case (en mode modification, le texte est dans .table-cell-wrapper)
+function hauteurContenu(td) {
+  const range = td.ownerDocument.createRange();
+  let haut = Infinity, bas = -Infinity;
+  for (const n of td.childNodes) {
+    // Éléments posés par-dessus la case (poignées, pastille fantôme) : hors du texte
+    if (n.nodeType === 1 && td.ownerDocument.defaultView.getComputedStyle(n).position === "absolute") continue;
+    if (n.nodeType === 1 && n.matches(".table-cell-wrapper")) range.selectNodeContents(n);
+    else range.selectNode(n);
+    const r = range.getBoundingClientRect();
+    if (!r.height) continue;
+    haut = Math.min(haut, r.top);
+    bas = Math.max(bas, r.bottom);
+  }
+  return bas > haut ? bas - haut : 0;
+}
+
+// Tableau des jours : quand le haut d'une case Date très haute passe sous l'en-tête (défilement du tableau ou de la
+// note), la date descend avec la lecture, sans jamais dépasser le bas de sa case. Fait par une marge intérieure en
+// haut de la case : rien n'est déplacé dans le tableau, et la hauteur de la ligne ne change pas.
+function suivreDates(table, hautNote) {
+  const th = table.querySelector("thead th") || table.querySelector("tr > th");
+  if (!th) return;
+  const limite = Math.max(th.getBoundingClientRect().bottom, hautNote + th.offsetHeight);
+  for (const tr of corpsDe(table)) {
+    const td = tr.children[0];
+    if (!td || td.tagName !== "TD") continue;
+    const avant = Number(td.dataset.dateDecale) || 0;
+    const r = td.getBoundingClientRect();
+    let dec = 0;
+    if (r.top < limite && r.bottom > limite) {
+      const marge = parseFloat(td.ownerDocument.defaultView.getComputedStyle(td).paddingTop) - avant;
+      const libre = r.height - hauteurContenu(td) - 2 * marge - 2;
+      dec = Math.round(Math.max(0, Math.min(limite - r.top, libre)));
+      if (dec === avant) continue;
+      td.style.paddingTop = dec ? marge + dec + "px" : "";
+    } else {
+      if (!avant) continue;
+      td.style.paddingTop = "";
+    }
+    td.dataset.dateDecale = dec;
+  }
+}
+
 function marquerArretes(table) {
   const head = enteteDe(table);
   const titre = head && head.children[0] ? label(head.children[0].textContent) : "";
@@ -565,6 +609,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
           const max = Math.max(0, table.clientHeight - (entete ? entete.offsetHeight : 0));
           const dec = Math.round(Math.min(Math.max(0, haut - t.top), max)) + "px";
           if (table.style.getPropertyValue("--entete-decalage") !== dec) table.style.setProperty("--entete-decalage", dec);
+          if (table.classList.contains("tableau-jours")) suivreDates(table, haut);
           // Mode modification : la colonne Examen (et la case émoji) ne peut pas y être collante (le cadre qui défile
           // de gauche à droite est autour du tableau) ; elle est décalée du défilement horizontal, voir filtres.css
           // Décalage = ce qu'il faut pour amener la colonne au bord gauche visible du cadre qui défile (marge intérieure
@@ -609,6 +654,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
     document.querySelectorAll(".exam-filtre-barre, .tableau-copier, .tableau-bascule").forEach((b) => b.remove());
     for (const b of Object.values(BASCULES)) document.body.classList.remove(b.cls);
     document.querySelectorAll(".traitement-arrete").forEach((r) => r.classList.remove("traitement-arrete"));
+    document.querySelectorAll("td[data-date-decale]").forEach((td) => { td.style.paddingTop = ""; delete td.dataset.dateDecale; });
     document.querySelectorAll("table.tableau-jours").forEach((t) => t.classList.remove("tableau-jours"));
     document.querySelectorAll("table.exam-filtrable").forEach((t) => {
       t.classList.remove("exam-filtrable");

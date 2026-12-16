@@ -14,9 +14,10 @@ const MODULES = [
   ["cremojis", "Émoji automatique devant le titre des CR et les médicaments du tableau Traitement"],
   ["tricr", "Tri des CR par date ou par type (émoji)"],
   ["titres", "Boutons à droite des titres Antécédents, Traitement et CR"],
+  ["lu", "Bouton « Lu » : range une question d'analyse dans la note Questions de la semaine"],
   ["effaceur", "Bouton Effacer : retire de la note les termes de la note SCRIPT"],
 ];
-const STYLES = ["copier", "examens", "tableaux", "cellules-fusionnees", "details-examen-conditionnels", "filtres", "pastilles", "couleurs"];
+const STYLES = ["copier", "examens", "tableaux", "cellules-fusionnees", "details-examen-conditionnels", "filtres", "pastilles", "couleurs", "lu"];
 
 const src = (file) => fs.readFileSync(path.join(__dirname, "src", file), "utf8").replace(/\r\n/g, "\n");
 
