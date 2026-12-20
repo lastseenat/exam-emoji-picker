@@ -4,14 +4,15 @@ const { Plugin, Notice } = require("obsidian");
 // La question part à la fin du bloc du patient dans la note Questions de la semaine, avec ses sources, puis
 // disparaît de la note d'analyse.
 
-const DOSSIER = "Questions";
+const DOSSIER = "Révisions/Questions";
 const DEF = /^\[\^([^\]]+)\]:\s?(.*)$/;
 const REF = /\[\^([^\]]+)\](?!:)/g;
 const MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
 
 // « Questions semaine du 14 au 20 décembre 2026 » (lundi au dimanche)
 function nomSemaine(date) {
-  const lundi = new Date(date.getFullYear(), date.getMonth(), date.getDate() - ((date.getDay() + 6) % 7), 12);
+  const joursDepuisLundi = date.getDay() === 1 && date.getHours() < 6 ? 7 : (date.getDay() + 6) % 7;
+  const lundi = new Date(date.getFullYear(), date.getMonth(), date.getDate() - joursDepuisLundi, 12);
   const dim = new Date(lundi.getFullYear(), lundi.getMonth(), lundi.getDate() + 6, 12);
   const jour = (d) => (d.getDate() === 1 ? "1er" : String(d.getDate()));
   let debut = jour(lundi);
@@ -124,6 +125,7 @@ module.exports = class LuPlugin extends Plugin {
   }
 
   async lu(view, ligneTitre) {
+    const nom = nomSemaine(new Date());
     const file = view && view.file;
     if (!file || this.enCours) return;
     this.enCours = true;
@@ -134,7 +136,6 @@ module.exports = class LuPlugin extends Plugin {
       const q = extraire(lf(await vault.read(file)), ligneTitre);
       if (!q) return void new Notice("Question introuvable dans la note, rien n'a été déplacé");
       // La question est d'abord écrite dans la note Questions, puis seulement retirée de la note d'analyse
-      const nom = nomSemaine(new Date());
       const chemin = `${DOSSIER}/${nom}.md`;
       const patient = patientDe(file.basename);
       if (!vault.getAbstractFileByPath(DOSSIER)) await vault.createFolder(DOSSIER);
