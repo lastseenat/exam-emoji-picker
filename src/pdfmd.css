@@ -1,0 +1,14 @@
+.outils-pdfmd.is-converting {
+  opacity: 0.5;
+  pointer-events: none;
+  animation: outils-pdfmd-pulse 1s ease-in-out infinite;
+}
+
+@keyframes outils-pdfmd-pulse {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
