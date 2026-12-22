@@ -17,8 +17,9 @@ const MODULES = [
   ["lu", "Bouton « Lu » : range une question d'analyse dans la note Questions de la semaine"],
   ["effaceur", "Bouton Effacer : retire de la note les termes de la note SCRIPT"],
   ["pdfmd", "PDF vers Markdown : bouton sur les PDF ouverts, clic droit et commande"],
+  ["videraclasser", "Bouton Vider À classer : vide les notes Markdown du dossier À classer après confirmation"],
 ];
-const STYLES = ["copier", "examens", "tableaux", "cellules-fusionnees", "details-examen-conditionnels", "filtres", "pastilles", "couleurs", "lu", "pdfmd"];
+const STYLES = ["copier", "examens", "tableaux", "cellules-fusionnees", "details-examen-conditionnels", "filtres", "pastilles", "couleurs", "lu", "pdfmd", "videraclasser"];
 
 const src = (file) => fs.readFileSync(path.join(__dirname, "src", file), "utf8").replace(/\r\n/g, "\n");
 

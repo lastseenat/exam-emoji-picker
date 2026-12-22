@@ -1,7 +1,16 @@
-.outils-pdfmd.is-converting {
+.outils-pdfmd.is-converting,
+.outils-fhr.is-converting {
   opacity: 0.5;
   pointer-events: none;
   animation: outils-pdfmd-pulse 1s ease-in-out infinite;
+}
+
+.outils-fhr.view-action {
+  width: auto;
+  padding: 0 6px;
+  font-size: var(--font-ui-small);
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 @keyframes outils-pdfmd-pulse {

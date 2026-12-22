@@ -133,7 +133,7 @@ function traitementHabituel(ls) {
     // Tableau unique « Traitement » (pas de tableau « habituel ») : seulement les médicaments non barrés
     if (start < 0 && /~~/.test(cells(l)[0] || "")) continue;
     const c = cells(l).map(clean);
-    if (isTitle(c) || c[0] === "Nom") continue;
+    if (isTitle(c) || c[0] === "Nom" || (/^Traitement$/i.test(c[0]) && /^Posologie$/i.test(c[1] || ""))) continue;
     c[0] = c[0].replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, "").trim(); // émoji de classe devant le médicament : pas copié
     if (c[0]) names.push(c[1] ? `${c[0]} : ${c[1]}` : c[0]);
   }

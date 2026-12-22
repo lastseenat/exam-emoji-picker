@@ -60,6 +60,67 @@ function categorize(table) {
   });
 }
 
+// Masque les colonnes de dates vides pour la catégorie affichée (ex. une colonne qui n'a qu'une coproculture
+// disparaît quand on affiche le ionogramme). En mode modification, une colonne vide dans toutes les catégories
+// (colonne du jour tout juste ajoutée par +) reste visible pour permettre la saisie.
+function masquerColonnesVides(table, rows, vide) {
+  const head = enteteDe(table);
+  if (!head) return;
+  const headCells = [...head.children];
+  const examIdx = headCells.findIndex((c) => textOf(c) === "Examen");
+  if (examIdx < 0) return;
+  const full = headCells.length;
+  const isSource = !!table.closest(".markdown-source-view");
+  const cellAt = (tr, col) => {
+    const cells = [...tr.children];
+    const missing = full - cells.reduce((n, c) => n + (Number(c.getAttribute("colspan")) || 1), 0);
+    let cIdx = Math.max(0, missing);
+    for (const c of cells) {
+      const span = Number(c.getAttribute("colspan")) || 1;
+      if (col >= cIdx && col < cIdx + span) return c;
+      cIdx += span;
+    }
+    return null;
+  };
+  const hasVisible = new Array(full).fill(false);
+  const hasAny = new Array(full).fill(false);
+  for (const r of rows) {
+    if (r === vide) continue;
+    const vis = r.tr.style.display !== "none";
+    for (let col = examIdx + 1; col < full; col++) {
+      const c = cellAt(r.tr, col);
+      const txt = c ? textOf(c) : "";
+      if (txt && txt !== "^" && txt !== "<") {
+        hasAny[col] = true;
+        if (vis) hasVisible[col] = true;
+      }
+    }
+  }
+  const hide = new Array(full).fill(false);
+  for (let col = examIdx + 1; col < full; col++) {
+    hide[col] = !hasVisible[col] && (!isSource || hasAny[col]);
+  }
+  if (hide.slice(examIdx + 1).every(Boolean)) hide.fill(false);
+  headCells.forEach((c, col) => {
+    if (col > examIdx) c.style.display = hide[col] ? "none" : "";
+  });
+  for (const r of rows) {
+    for (let col = examIdx + 1; col < full; col++) {
+      const c = cellAt(r.tr, col);
+      if (c) c.style.display = hide[col] ? "none" : "";
+    }
+  }
+  // Garder le bouton + sur la dernière colonne date visible
+  const plusBtn = head.querySelector(".exam-ajout-colonne");
+  if (plusBtn) {
+    let lastVis = headCells[full - 1];
+    for (let col = full - 1; col > examIdx; col--) {
+      if (!hide[col]) { lastVis = headCells[col]; break; }
+    }
+    if (lastVis && plusBtn.parentElement !== lastVis) lastVis.append(plusBtn);
+  }
+}
+
 // Marque la case Examen de chaque ligne (et la case émoji fusionnée) pour qu'elles restent collées à gauche.
 function markLabelCells(table) {
   const head = enteteDe(table);
@@ -280,7 +341,7 @@ function traitement(ls, actuel) {
     const raw = mdCells(l);
     const c0 = raw.map((x) => plain(x));
     if (c0.length > 1 && c0.slice(1).every((x) => x === "<" || x === "^")) { inHabituel = /habituel/i.test(c0[0]); continue; }
-    if (c0[0] === "Nom") continue;
+    if (c0[0] === "Nom" || (/^Traitement$/i.test(c0[0]) && /^Posologie$/i.test(c0[1] || ""))) continue;
     if (!actuel && !inHabituel) continue;
     const c = actuel
       ? raw.map((x) => plain(x.replace(/<br\s*\/?>/gi, ", ")).replace(/(,\s*)+(?=,)/g, "").replace(/^,\s*|,\s*$/g, ""))
@@ -661,6 +722,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
       delete t.dataset[DONE];
       delete t.dataset[MESURE];
       t.querySelectorAll("tr").forEach((tr) => (tr.style.display = ""));
+      t.querySelectorAll("th, td").forEach((c) => (c.style.display = ""));
       t.style.height = "";
     });
   }
@@ -1035,6 +1097,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
         return b && !texteDe(b).trim();
       });
       for (const r of rows) r.tr.style.display = !chosen || r.cat === chosen || r === vide ? "" : "none";
+      masquerColonnesVides(table, rows, vide);
       markLabelCells(table);
     };
     // Un tableau caché (l'autre mode de la note, onglet en arrière-plan) mesure 0 : on attend qu'il soit affiché
@@ -1053,7 +1116,15 @@ module.exports = class ExamFiltresPlugin extends Plugin {
     measure();
     if (!table.dataset[MESURE] && this.visibilite) this.visibilite.observe(table);
     this.suivreContenu(table, () => {
-      if (categorize(table).map((r) => r.cat).join("|") === signature) return;
+      const rows = categorize(table);
+      if (rows.map((r) => r.cat).join("|") === signature) {
+        const vide = rows.find(({ tr, cat }) => {
+          const b = !cat && tr.querySelector("button.exam-emoji-inline-picker");
+          return b && !texteDe(b).trim();
+        });
+        masquerColonnesVides(table, rows, vide);
+        return;
+      }
       apply();
       // Tableau caché : mesures refaites à sa prochaine apparition
       if (!table.offsetParent || !table.getClientRects().length) {

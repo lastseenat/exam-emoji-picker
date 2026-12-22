@@ -12,6 +12,7 @@ const {
 // Zéro appel réseau : utilise uniquement PDF.js embarqué dans Obsidian (loadPdfJs).
 
 const CLS = "outils-pdfmd";
+const CLS_FHR = "outils-fhr";
 
 const DEFAULTS = {
   outputFolder: "",
@@ -20,6 +21,7 @@ const DEFAULTS = {
   cleanHeadersFooters: true,
   detectHeadings: true,
   detectTables: true,
+  preserveLineBreaks: true,
   includePageSeparators: false,
   embedPdfLink: false,
 };
@@ -305,27 +307,54 @@ function stripHeadersAndFooters(pagesLines) {
   }
 }
 
-function tryParseTable(lines, startIndex) {
+const TYPE_ATCD = /^(?:MED|CHIR|FAM|ALL|GYN|OBST|TOX|BIO|PSY|AUTRE)$/;
+const TITRES_SECTIONS_PDF = /^(?:Antécédents|Traitement\s+habituel|Entretien\s+médical|Histoire\s+de\s+la\s+maladie|Examens?\s+cliniques?|Conclusion\s+de\s+l['’]examen|Évolution|Evolution|Synthèse|Sortie|Diagnostics?\s+cliniques?|Destination|Planification|Prescription\s+de\s+sortie)/i;
+
+function estLigneAtcd(line) {
+  return line && line.segments.length >= 2 && line.segments.slice(0, 2).some((s) => TYPE_ATCD.test(s.text.trim()));
+}
+
+function tryParseTable(lines, startIndex, bodySize, detectHeadings) {
   if (startIndex >= lines.length || lines[startIndex].segments.length < 2) {
     return null;
   }
 
-  let endIndex = startIndex;
-  while (endIndex < lines.length && lines[endIndex].segments.length >= 2) {
-    if (endIndex > startIndex) {
-      const yGap = lines[endIndex - 1].y - lines[endIndex].y;
-      if (yGap > lines[endIndex].fontSize * 3.2) break;
+  const atcdDepart = estLigneAtcd(lines[startIndex]);
+  const blockStartFontSize = lines[startIndex].fontSize;
+  let minRowLeftX = lines[startIndex].segments[0].x;
+  let endIndex = startIndex + 1;
+
+  while (endIndex < lines.length) {
+    const line = lines[endIndex];
+    const yGap = lines[endIndex - 1].y - line.y;
+    if (line.segments.length >= 2) {
+      if (yGap > line.fontSize * 3.2) break;
+      if (line.segments[0].x < minRowLeftX) minRowLeftX = line.segments[0].x;
+      endIndex++;
+      continue;
     }
-    endIndex++;
+    // Ligne à 1 seul segment : suite d'une cellule multi-lignes si alignée à droite de la 1re colonne
+    if (
+      yGap > 0 &&
+      yGap <= line.fontSize * 5.0 &&
+      !TITRES_SECTIONS_PDF.test(line.text) &&
+      line.fontSize <= blockStartFontSize * 1.15 &&
+      line.x > minRowLeftX + line.fontSize * 1.2
+    ) {
+      endIndex++;
+      continue;
+    }
+    break;
   }
 
-  const rowCount = endIndex - startIndex;
-  if (rowCount < 2) return null;
-
+  // Retirer d'éventuelles lignes à 1 segment en fin de bloc qui ne suivent pas une ligne multi-colonnes valide
   const block = lines.slice(startIndex, endIndex);
+  const multiRows = block.filter((r) => r.segments.length >= 2);
+  if (multiRows.length < (atcdDepart ? 1 : 2)) return null;
+
   const colAnchors = [];
   const allXs = [];
-  for (const row of block) {
+  for (const row of multiRows) {
     for (const seg of row.segments) {
       allXs.push(seg.x);
     }
@@ -342,8 +371,44 @@ function tryParseTable(lines, startIndex) {
 
   if (colAnchors.length < 2 || colAnchors.length > 10) return null;
 
+  const estValeurFormulaire = (t) =>
+    /\b\d{1,2}\/\d{1,2}\/(?:\d{2}|\d{4})\b/.test(t) ||
+    /\b\d{1,2}:\d{2}\b/.test(t) ||
+    /\b\d+(?:[.,]\d+)?\s*(?:kg|cm|mm|mg|g|ml|l|µmol|mmol|ui|%)\b/i.test(t) ||
+    /^\d+$/.test(t.trim());
+
+  let maxDist = 0;
   const matrix = [];
-  for (const row of block) {
+  for (let rIdx = 0; rIdx < block.length; rIdx++) {
+    const row = block[rIdx];
+    if (row.segments.length === 1 && matrix.length > 0) {
+      const seg = row.segments[0];
+      let bestCol = colAnchors.length - 1;
+      let bestDist = Infinity;
+      for (let c = 1; c < colAnchors.length; c++) {
+        const dist = Math.abs(seg.x - colAnchors[c]);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestCol = c;
+        }
+      }
+      const cleanCell = seg.text.replace(/\|/g, "\\|").trim();
+      const prevRow = matrix[matrix.length - 1];
+      const cur = prevRow[bestCol];
+      const yGap = rIdx > 0 ? block[rIdx - 1].y - row.y : 0;
+      const sautParagraphe = yGap > row.fontSize * 1.7;
+      if (!cur) {
+        prevRow[bestCol] = cleanCell;
+      } else if (/^[-•●]\s/.test(cleanCell) || sautParagraphe) {
+        prevRow[bestCol] = `${cur}<br>${cleanCell}`;
+      } else if (/\($/.test(cur)) {
+        prevRow[bestCol] = `${cur}${cleanCell}`;
+      } else {
+        prevRow[bestCol] = `${cur} ${cleanCell}`;
+      }
+      continue;
+    }
+
     const cells = new Array(colAnchors.length).fill("");
     for (const seg of row.segments) {
       let bestCol = 0;
@@ -355,17 +420,56 @@ function tryParseTable(lines, startIndex) {
           bestCol = c;
         }
       }
+      if (bestDist > maxDist) maxDist = bestDist;
       const cleanCell = seg.text.replace(/\|/g, "\\|").trim();
       cells[bestCol] = cells[bestCol] ? `${cells[bestCol]} ${cleanCell}` : cleanCell;
     }
     matrix.push(cells);
   }
 
-  const escapeRow = (cells) => `| ${cells.join(" | ")} |`;
-  const sepRow = `| ${colAnchors.map(() => "---").join(" | ")} |`;
-  const out = [escapeRow(matrix[0]), sepRow, ...matrix.slice(1).map(escapeRow)].join("\n");
+  // Tableau d'antécédents (Date | Type | Antécédent) : garder toujours les 3 colonnes et un en-tête propre
+  const nbAtcd = matrix.filter((r) => TYPE_ATCD.test(r[0]) || (r.length >= 2 && TYPE_ATCD.test(r[1]))).length;
+  const estTableauAtcd = nbAtcd > 0 && nbAtcd >= Math.ceil(matrix.length * 0.5);
 
-  return { markdown: out, nextIndex: endIndex };
+  // Éviter de transformer une grille de formulaire (ex. Entrée / Sortie / Médecin référent + Unité / Responsable)
+  // avec cases vides en faux tableau à colonnes décalées
+  if (matrix.length === 2 && !estTableauAtcd) {
+    const segs0 = multiRows[0].segments;
+    const row0HasValue = segs0.some((s, idx) => idx > 0 && estValeurFormulaire(s.text));
+    const melangeValeursEtLibelles =
+      row0HasValue &&
+      segs0.some((s, idx) => idx > 0 && !estValeurFormulaire(s.text));
+    const entetesIncomplets = row0HasValue && segs0.length < colAnchors.length;
+    const paireCleValeur = colAnchors.length === 2 && segs0.length === 2 && estValeurFormulaire(segs0[1].text);
+    const colonnesDecalees = colAnchors.length >= 3 && maxDist > block[0].fontSize * 1.1;
+    if (melangeValeursEtLibelles || entetesIncomplets || paireCleValeur || colonnesDecalees) {
+      return null;
+    }
+  }
+
+  let finalMatrix = matrix;
+  let colCount = colAnchors.length;
+  if (estTableauAtcd) {
+    const typeEnCol0 =
+      matrix.some((r) => TYPE_ATCD.test(r[0])) &&
+      matrix.every((r) => !r[0] || TYPE_ATCD.test(r[0]));
+    if (typeEnCol0 && colCount <= 3) {
+      finalMatrix = matrix.map((r) => ["", ...r]);
+      colCount++;
+    }
+    const dejaEntete = /^date$/i.test(finalMatrix[0][0]) && /^type$/i.test(finalMatrix[0][1] || "");
+    if (!dejaEntete && colCount === 3) {
+      finalMatrix = [["Date", "Type", "Antécédent"], ...finalMatrix];
+    } else if (!dejaEntete && colCount === 4) {
+      finalMatrix = [["Date", "Type", "Antécédent", "Commentaire"], ...finalMatrix];
+    }
+  }
+
+  const escapeRow = (cells) => `| ${cells.join(" | ")} |`;
+  const sepRow = `| ${Array.from({ length: colCount }, () => "---").join(" | ")} |`;
+  const out = [escapeRow(finalMatrix[0]), sepRow, ...finalMatrix.slice(1).map(escapeRow)].join("\n");
+
+  return { markdown: out, nextIndex: endIndex, isAtcdTable: estTableauAtcd, colCount, rows: finalMatrix };
 }
 
 function getHeadingLevel(line, bodySize, detectHeadings) {
@@ -412,6 +516,15 @@ function normalizeListLine(plainText, styledText) {
     return { isList: true, text: `${num}. ${cleaned.trim()}` };
   }
   return { isList: false, text: styledText };
+}
+
+function cleanEmptyFormFields(text) {
+  let out = text.replace(/\b(?:Poids\s*:?\s*kg|Taille\s*:?\s*cm|IMC\s*:?\s*kg\/m[2²])\b/gi, " ");
+  if (/^Entrée\b/.test(out)) {
+    out = out.replace(/\s+\bSortie\b(?=\s*(?:\bMédecin\s+référent\b|$))/g, "");
+    out = out.replace(/\s+\bMédecin\s+référent\s*:?\s*$/g, "");
+  }
+  return out.replace(/[ \t]{2,}/g, " ").trim();
 }
 
 function joinWrappedLines(prevText, nextText) {
@@ -476,7 +589,7 @@ function convertPagesToMarkdown(pagesData, options = {}) {
       const line = lines[i];
 
       if (opts.detectTables) {
-        const tableRes = tryParseTable(lines, i);
+        const tableRes = tryParseTable(lines, i, bodySize, opts.detectHeadings);
         if (tableRes) {
           flushPara();
           blocks.push({ type: "table", text: tableRes.markdown });
@@ -505,22 +618,39 @@ function convertPagesToMarkdown(pagesData, options = {}) {
         continue;
       }
 
-      const lineText = line.styledText || line.text;
+      const lineText = cleanEmptyFormFields(line.styledText || line.text);
+      if (!lineText) {
+        prevLine = line;
+        i++;
+        continue;
+      }
       const yGap = prevLine ? prevLine.y - line.y : 0;
       const normalLineStep = Math.max(line.fontSize, bodySize) * 1.7;
-      const sameParagraph =
+      const sameBlock =
         currentPara !== null &&
         prevLine !== null &&
         yGap > 0 &&
-        yGap <= normalLineStep &&
-        !/[.!?:]$/.test(currentPara) &&
-        Math.abs(line.x - prevLine.x) <= bodySize * 2.2;
+        yGap <= normalLineStep;
 
-      if (sameParagraph) {
-        currentPara = joinWrappedLines(currentPara, lineText);
+      if (opts.preserveLineBreaks) {
+        if (sameBlock) {
+          currentPara += `\n${lineText}`;
+        } else {
+          flushPara();
+          currentPara = lineText;
+        }
       } else {
-        flushPara();
-        currentPara = lineText;
+        const sameParagraph =
+          sameBlock &&
+          !/[.!?:]$/.test(currentPara) &&
+          Math.abs(line.x - prevLine.x) <= bodySize * 2.2;
+
+        if (sameParagraph) {
+          currentPara = joinWrappedLines(currentPara, lineText);
+        } else {
+          flushPara();
+          currentPara = lineText;
+        }
       }
 
       prevLine = line;
@@ -561,6 +691,17 @@ class PdfMdPlugin extends Plugin {
       },
     });
 
+    this.addCommand({
+      id: "convertir-pdf-fhr",
+      name: "FHR : remplacer le PDF actif par la note nettoyée",
+      checkCallback: (checking) => {
+        const pdfFile = this.getActivePdfFile();
+        if (!pdfFile) return false;
+        if (!checking) this.convertPdfFile(pdfFile, { fhr: true, leaf: this.getActivePdfLeaf() });
+        return true;
+      },
+    });
+
     this.registerEvent(
       this.app.workspace.on("file-menu", (menu, file) => {
         if (file instanceof TFile && file.extension.toLowerCase() === "pdf") {
@@ -569,6 +710,12 @@ class PdfMdPlugin extends Plugin {
               .setTitle("Convertir en Markdown")
               .setIcon("file-text")
               .onClick(() => this.convertPdfFile(file));
+          });
+          menu.addItem((item) => {
+            item
+              .setTitle("FHR (remplacer par la note nettoyée)")
+              .setIcon("file-check")
+              .onClick(() => this.convertPdfFile(file, { fhr: true }));
           });
         }
       })
@@ -582,7 +729,15 @@ class PdfMdPlugin extends Plugin {
   }
 
   onunload() {
-    document.querySelectorAll("." + CLS).forEach((el) => el.remove());
+    document.querySelectorAll("." + CLS + ", ." + CLS_FHR).forEach((el) => el.remove());
+  }
+
+  getActivePdfLeaf() {
+    const activeView = this.app.workspace.getActiveViewOfType(ItemView);
+    if (activeView && activeView.getViewType() === "pdf" && activeView.file instanceof TFile) {
+      return activeView.leaf || this.app.workspace.activeLeaf || null;
+    }
+    return null;
   }
 
   getActivePdfFile() {
@@ -613,33 +768,63 @@ class PdfMdPlugin extends Plugin {
     if (!container) return;
 
     const actionsEl = container.querySelector(".view-header .view-actions");
-    if (!actionsEl || actionsEl.querySelector("." + CLS)) return;
+    if (!actionsEl) return;
 
-    const btn = document.createElement("a");
-    btn.className = `clickable-icon view-action ${CLS}`;
-    btn.setAttribute("aria-label", "Convertir en Markdown");
-    btn.setAttribute("title", "Convertir ce PDF en Markdown");
-    setIcon(btn, "file-text");
+    if (!actionsEl.querySelector("." + CLS_FHR)) {
+      const fhrBtn = document.createElement("a");
+      fhrBtn.className = `clickable-icon view-action ${CLS_FHR}`;
+      fhrBtn.setAttribute("aria-label", "FHR : remplacer le PDF par la note nettoyée");
+      fhrBtn.setAttribute("title", "FHR : remplacer le PDF par la note nettoyée");
+      fhrBtn.textContent = "FHR";
 
-    btn.addEventListener("click", async (evt) => {
-      evt.preventDefault();
-      evt.stopPropagation();
+      fhrBtn.addEventListener("click", async (evt) => {
+        evt.preventDefault();
+        evt.stopPropagation();
 
-      const file = leaf.view.file;
-      if (!(file instanceof TFile)) {
-        new Notice("Impossible de retrouver le fichier PDF actif.");
-        return;
-      }
+        const file = leaf.view.file;
+        if (!(file instanceof TFile)) {
+          new Notice("Impossible de retrouver le fichier PDF actif.");
+          return;
+        }
 
-      btn.classList.add("is-converting");
-      try {
-        await this.convertPdfFile(file);
-      } finally {
-        btn.classList.remove("is-converting");
-      }
-    });
+        fhrBtn.classList.add("is-converting");
+        try {
+          await this.convertPdfFile(file, { fhr: true, leaf });
+        } finally {
+          fhrBtn.classList.remove("is-converting");
+        }
+      });
 
-    actionsEl.prepend(btn);
+      actionsEl.prepend(fhrBtn);
+    }
+
+    if (!actionsEl.querySelector("." + CLS)) {
+      const btn = document.createElement("a");
+      btn.className = `clickable-icon view-action ${CLS}`;
+      btn.setAttribute("aria-label", "Convertir en Markdown");
+      btn.setAttribute("title", "Convertir ce PDF en Markdown");
+      setIcon(btn, "file-text");
+
+      btn.addEventListener("click", async (evt) => {
+        evt.preventDefault();
+        evt.stopPropagation();
+
+        const file = leaf.view.file;
+        if (!(file instanceof TFile)) {
+          new Notice("Impossible de retrouver le fichier PDF actif.");
+          return;
+        }
+
+        btn.classList.add("is-converting");
+        try {
+          await this.convertPdfFile(file);
+        } finally {
+          btn.classList.remove("is-converting");
+        }
+      });
+
+      actionsEl.prepend(btn);
+    }
   }
 
   async readSettings() {
@@ -647,7 +832,8 @@ class PdfMdPlugin extends Plugin {
     return Object.assign({}, DEFAULTS, all.pdfToMd || {});
   }
 
-  async convertPdfFile(pdfFile) {
+  async convertPdfFile(pdfFile, opts = {}) {
+    const fhr = !!opts.fhr;
     if (this.convertingPaths.has(pdfFile.path)) {
       new Notice(`Conversion déjà en cours pour ${pdfFile.name}.`);
       return;
@@ -681,10 +867,22 @@ class PdfMdPlugin extends Plugin {
         return;
       }
 
-      const header = settings.embedPdfLink ? `![[${pdfFile.path}]]\n\n` : "";
-      const finalContent = `${header}${markdown}\n`;
+      let bodyMarkdown = markdown;
+      if (fhr) {
+        const eff = typeof MODULES !== "undefined" && MODULES.effaceur && MODULES.effaceur._test;
+        const termes = eff && eff.lireTermes ? await eff.lireTermes(this.app) : null;
+        if (!termes) {
+          new Notice("Note SCRIPT introuvable dans le coffre : PDF conservé.", 5000);
+          return;
+        }
+        bodyMarkdown = eff.effacer(markdown, termes).texte;
+      }
 
-      const targetPath = await this.resolveTargetPath(pdfFile, settings);
+      const header = !fhr && settings.embedPdfLink ? `![[${pdfFile.path}]]\n\n` : "";
+      const finalContent = `${header}${bodyMarkdown}\n`;
+
+      const effectiveSettings = fhr ? Object.assign({}, settings, { conflictMode: "overwrite" }) : settings;
+      const targetPath = await this.resolveTargetPath(pdfFile, effectiveSettings);
       const existing = this.app.vault.getAbstractFileByPath(targetPath);
 
       let createdFile;
@@ -695,11 +893,34 @@ class PdfMdPlugin extends Plugin {
         createdFile = await this.app.vault.create(targetPath, finalContent);
       }
 
-      new Notice(`Note créée : ${createdFile.path}`, 4000);
-
-      if (settings.openAfterConvert && createdFile instanceof TFile) {
-        const leaf = this.app.workspace.getLeaf("tab");
-        await leaf.openFile(createdFile);
+      if (fhr) {
+        const pdfLeaves = [];
+        this.app.workspace.iterateAllLeaves((l) => {
+          if (l.view && l.view.getViewType() === "pdf" && l.view.file && l.view.file.path === pdfFile.path) {
+            pdfLeaves.push(l);
+          }
+        });
+        if (opts.leaf && !pdfLeaves.includes(opts.leaf)) pdfLeaves.unshift(opts.leaf);
+        if (pdfLeaves.length > 0) {
+          for (const l of pdfLeaves) {
+            await l.openFile(createdFile);
+          }
+        } else {
+          const leaf = this.app.workspace.getLeaf("tab");
+          await leaf.openFile(createdFile);
+        }
+        if (this.app.fileManager && typeof this.app.fileManager.trashFile === "function") {
+          await this.app.fileManager.trashFile(pdfFile);
+        } else {
+          await this.app.vault.trash(pdfFile, false);
+        }
+        new Notice(`FHR créée : ${createdFile.path}`, 4000);
+      } else {
+        new Notice(`Note créée : ${createdFile.path}`, 4000);
+        if (settings.openAfterConvert && createdFile instanceof TFile) {
+          const leaf = this.app.workspace.getLeaf("tab");
+          await leaf.openFile(createdFile);
+        }
       }
     } catch (err) {
       console.error("[Outils hospit / pdfmd] Erreur de conversion :", err);

@@ -52,6 +52,7 @@ const normaliserComparaison = (s) =>
 
 const TITRES_PROTEGES = new Set(TITRES_SECTIONS.map(normaliserComparaison));
 TITRES_PROTEGES.add("diagnostics cliniques");
+TITRES_PROTEGES.add("examens cliniques");
 
 // Construit une regex tolérante aux accents et apostrophes droits/typographiques
 function motifTitre(titre) {
@@ -90,9 +91,12 @@ function motifTitre(titre) {
       }
     }
   }
-  // Accepte « Diagnostic clinique » ou « Diagnostics cliniques » (avec majuscule initiale)
+  // Accepte « Diagnostic clinique » / « Diagnostics cliniques » et « Examen clinique » / « Examens cliniques »
   if (titre === "Diagnostic clinique") {
     return "Diagnostics?\\s+[Cc]liniques?";
+  }
+  if (titre === "Examen clinique") {
+    return "Examens?\\s+[Cc]liniques?";
   }
   return out;
 }
@@ -323,7 +327,16 @@ function formaterTitres(texte) {
 
 // souple : terme entier, sans tenir compte de la casse, « né » valant aussi « née NOMDENAISSANCE »
 function construireRegex(terme, souple) {
-  const parties = terme.trim().split(/(X+|\s+)/).filter((p) => p !== "");
+  const brut = terme.trim();
+  // « Service: XX » (ou « Service : XX ») : efface toute la mention jusqu'en fin de ligne sans toucher à « service de ... » en prose
+  if (/^Service\s*:\s*X+$/i.test(brut)) {
+    return new RegExp("(?<![\\p{L}\\d])Service\\s*:[^\\n]*", "gu");
+  }
+  // « Unité X » : exige la majuscule pour ne pas effacer « unité de soins » en prose
+  if (/^Unité\s+X+$/.test(brut)) {
+    return new RegExp("(?<![\\p{L}\\d])Unité\\s*:?\\s*\\d+[A-Za-z0-9-]*(?![\\p{L}\\d])", "gu");
+  }
+  const parties = brut.split(/(X+|\s+)/).filter((p) => p !== "");
   const motif = parties.map((p, i) => {
     if (p === "X") return "\\d+";
     if (/^X+$/.test(p)) {
@@ -346,7 +359,11 @@ function construireRegex(terme, souple) {
 // Les 14 intitulés médicaux protégés ne sont jamais effacés isolément par morceaux().
 const REGEX_TITRES_PROTEGES = new RegExp(
   TITRES_SECTIONS.map((t) =>
-    t === "Diagnostic clinique" ? "Diagnostics?\\s+cliniques?" : motifTitre(t)
+    t === "Diagnostic clinique"
+      ? "Diagnostics?\\s+cliniques?"
+      : t === "Examen clinique"
+        ? "Examens?\\s+cliniques?"
+        : motifTitre(t)
   ).join("|"),
   "giu"
 );
@@ -389,17 +406,302 @@ function morceaux(texte, terme, compter) {
   return texte;
 }
 
+const REGEX_IMPORT_MOTS = /Lors de l['’]import des mots d['’]évolution dans la synthèse,\s*souhaitez-vous les afficher avec la date\s*\/(?:\s*(?:oui|non))?\s*i?ntervenant(?:\s*(?:oui|non))?/gi;
+const REGEX_PASSAGE_URGENCES = /Voulez-vous\s+récupérer\s+les\s+informations\s+issues\s+du\s+passage\s+aux\s+Urgences(?:\s*\([^)]*\))?\s*\??(?:\s*(?:oui|non))?/gi;
+const REGEX_MOT_DU = new RegExp(
+  `^(Mot\\s+du\\s+\\d{2}\\/\\d{2}\\/\\d{2,4}(?:\\s+\\d{2}:\\d{2}(?::\\d{2})?)?(?:\\s*-\\s*(?:${NOM}|[^\\n]+(?=$)))?)`
+);
+
+function nettoyerChampsEtTitresVides(texte) {
+  let suppr = 0;
+  // Bandeau « Voulez-vous récupérer les informations issues du passage aux Urgences ... »
+  texte = texte.replace(REGEX_PASSAGE_URGENCES, () => {
+    suppr++;
+    return " ";
+  });
+  // Consigne d'import des mots d'évolution (multi-ligne selon la mise en page PDF)
+  texte = texte.replace(REGEX_IMPORT_MOTS, () => {
+    suppr++;
+    return " ";
+  });
+  // Champs de mesures sans valeur (« Poids : kg », « Taille cm », « IMC kg/m2 »)
+  texte = texte.replace(/\b(?:Poids\s*:?\s*kg|Taille\s*:?\s*cm|IMC\s*:?\s*kg\/m[2²])\b/gi, () => {
+    suppr++;
+    return " ";
+  });
+  // Champs vides de la ligne Entrée / Sortie / Médecin référent
+  texte = texte.replace(/^((?:\s*>\s*)*Entrée\b[^\n]*)$/gm, (ligne) => {
+    let mod = ligne.replace(/\s+\bSortie\b(?=\s*(?:\bMédecin\s+référent\b|$))/g, () => {
+      suppr++;
+      return "";
+    });
+    mod = mod.replace(/\s+\bMédecin\s+référent\s*:?\s*$/g, () => {
+      suppr++;
+      return "";
+    });
+    return mod;
+  });
+  // Titres Markdown vides (#, ##, ###…) laissés après effacement
+  const lignes = texte.split("\n").filter((l) => {
+    const { corps } = parserPrefixeBloc(l);
+    if (/^\s*#{1,6}\s*$/.test(corps)) {
+      suppr++;
+      return false;
+    }
+    return true;
+  });
+  return { texte: lignes.join("\n"), suppr };
+}
+
+function fusionnerTableauxAntecedents(texte) {
+  const ls = texte.split("\n");
+  const blocs = [];
+  let i = 0;
+  while (i < ls.length) {
+    const { corps } = parserPrefixeBloc(ls[i]);
+    if (!/^\|\s*Date\s*\|\s*Type\s*\|\s*Antécédent\b/i.test(corps.trim())) {
+      blocs.push(ls[i]);
+      i++;
+      continue;
+    }
+    const lignesTableau = [ls[i]];
+    i++;
+    while (i < ls.length) {
+      const c = parserPrefixeBloc(ls[i]).corps.trim();
+      if (/^\|/.test(c)) {
+        lignesTableau.push(ls[i]);
+        i++;
+        continue;
+      }
+      // Regarder par-dessus des lignes vides s'il y a un autre tableau d'antécédents juste après (saut de page)
+      let k = i;
+      while (k < ls.length && !parserPrefixeBloc(ls[k]).corps.trim()) k++;
+      if (k < ls.length && /^\|\s*Date\s*\|\s*Type\s*\|\s*Antécédent\b/i.test(parserPrefixeBloc(ls[k]).corps.trim())) {
+        i = k + 1;
+        // Ignorer l'en-tête et le séparateur du tableau suivant
+        if (i < ls.length && /^\|\s*[-:\s|]+\|\s*$/.test(parserPrefixeBloc(ls[i]).corps.trim())) i++;
+        continue;
+      }
+      break;
+    }
+
+    const parsed = lignesTableau.map((l) => {
+      const { prefixeBloc, corps: c } = parserPrefixeBloc(l);
+      let cells = c.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map((x) => x.trim());
+      const isSep = /^\|\s*[-:\s|]+\|\s*$/.test(c.trim());
+      if (!isSep && /^(?:MED|CHIR|FAM|ALL|GYN|OBST|TOX|BIO|PSY|AUTRE)$/.test(cells[0] || "")) {
+        cells = ["", ...cells];
+      }
+      return { prefixeBloc, cells, isSep };
+    });
+    const maxCols = Math.max(...parsed.map((r) => r.cells.length));
+    if (parsed.length > 0 && parsed[0].cells.length < maxCols && maxCols === 4) {
+      parsed[0].cells = ["Date", "Type", "Antécédent", "Commentaire"];
+    }
+    for (const r of parsed) {
+      while (r.cells.length < maxCols) r.cells.push(r.isSep ? "---" : "");
+      if (r.isSep) r.cells = r.cells.map(() => "---");
+      blocs.push(`${r.prefixeBloc}| ${r.cells.join(" | ")} |`);
+    }
+  }
+  return blocs.join("\n");
+}
+
+function supprimerRubriquesVides(lignes) {
+  const estRubriqueVideable = (corps) =>
+    /^\s*\*\*(?:Habitudes?\s+de\s+vie|Motif\s+d['’]entr[eé]e)\*\*\s*:?\s*$/i.test(corps);
+  const aSupprimer = new Set();
+  for (let i = 0; i < lignes.length; i++) {
+    const { prefixeNorm, corps } = parserPrefixeBloc(lignes[i]);
+    if (!estRubriqueVideable(corps)) continue;
+    let j = i + 1;
+    let vide = true;
+    while (j < lignes.length) {
+      const suiv = parserPrefixeBloc(lignes[j]);
+      if (suiv.prefixeNorm !== prefixeNorm) break;
+      const t = suiv.corps.trim();
+      if (!t) { j++; continue; }
+      if (/^(?:#{1,6}\s|\*\*(?:Motif\s+d['’]entr[eé]e|Habitudes?\s+de\s+vie|Poids|Mot\s+du)\b)/.test(t)) break;
+      vide = false;
+      break;
+    }
+    if (vide) aSupprimer.add(i);
+  }
+  if (!aSupprimer.size) return lignes;
+  const out = [];
+  for (let i = 0; i < lignes.length; i++) {
+    if (aSupprimer.has(i)) continue;
+    const cur = lignes[i];
+    const { prefixeNorm, corps } = parserPrefixeBloc(cur);
+    if (!corps.trim() && out.length > 0) {
+      const prev = parserPrefixeBloc(out[out.length - 1]);
+      if (!prev.corps.trim() && prev.prefixeNorm === prefixeNorm) continue;
+    }
+    out.push(cur);
+  }
+  return out;
+}
+
+function mettreRubriquesEnGras(texte) {
+  const lignes = supprimerRubriquesVides(texte.split("\n").map((ligne) => {
+    const { prefixeBloc, corps } = parserPrefixeBloc(ligne);
+    if (!corps.trim() || /^\s*(?:#{1,6}\s|\||\[!|---+$)/.test(corps)) return ligne;
+
+    let out = corps;
+    if (!/^\s*\*\*/.test(out)) {
+      out = out
+        .replace(/^(\s*)(Motif\s+d['’]entr[eé]e)\b/i, "$1**$2**")
+        .replace(/^(\s*)(Habitudes?\s+de\s+vie)\b/i, "$1**$2**")
+        .replace(REGEX_MOT_DU, "**$1**");
+    }
+    // Poids suivi d'une valeur (majuscule exigée pour éviter « perte de poids de 5 kg »)
+    out = out.replace(/(?<!\*)\bPoids(?=\s*:?\s*\d)/g, "**Poids**");
+    return prefixeBloc + out;
+  }));
+
+  // Aérer autour des rubriques de l'entretien médical d'entrée (ligne vide après Entretien, avant Motif et avant Habitude de vie)
+  const espacees = [];
+  for (let i = 0; i < lignes.length; i++) {
+    const ligne = lignes[i];
+    const { prefixeBloc, prefixeNorm, corps } = parserPrefixeBloc(ligne);
+    const estRubriqueAvantVide = /^\s*\*\*(?:Motif\s+d['’]entr[eé]e|Habitudes?\s+de\s+vie)\*\*/i.test(corps);
+    if (estRubriqueAvantVide && espacees.length > 0) {
+      const prev = parserPrefixeBloc(espacees[espacees.length - 1]);
+      if (prev.corps.trim() && prev.prefixeNorm === prefixeNorm) {
+        espacees.push(prefixeNorm);
+      }
+    }
+    espacees.push(ligne);
+    const estEntretien = /^#{2,6}\s+Entretien\s+médical\s+d['’]entrée\s*$/i.test(corps.trim());
+    if (estEntretien && i + 1 < lignes.length) {
+      const suiv = parserPrefixeBloc(lignes[i + 1]);
+      if (suiv.corps.trim() && suiv.prefixeNorm === prefixeNorm) {
+        espacees.push(prefixeBloc.trimEnd());
+      }
+    }
+  }
+  return espacees.join("\n").replace(/\n{3,}/g, "\n\n");
+}
+
+function nettoyerCorpsPlanification(lignesSection) {
+  const estTableauVideOuNon = (bloc) => {
+    const dataRows = bloc.filter((c) => !/^\|\s*[-:\s|]+\|\s*$/.test(c));
+    return dataRows.every((row) =>
+      row
+        .replace(/^\||\|$/g, "")
+        .split("|")
+        .every((cell) => {
+          const v = cell.trim();
+          return !v || /^(?:oui|non)\.?$/i.test(v);
+        })
+    );
+  };
+
+  const out = [];
+  for (let k = 0; k < lignesSection.length; k++) {
+    const { corps } = parserPrefixeBloc(lignesSection[k]);
+    const t = corps.trim();
+    if (!t) {
+      out.push(lignesSection[k]);
+      continue;
+    }
+    if (/^\s*\|/.test(t)) {
+      const debut = k;
+      const bloc = [t];
+      while (k + 1 < lignesSection.length && /^\s*\|/.test(parserPrefixeBloc(lignesSection[k + 1]).corps.trim())) {
+        k++;
+        bloc.push(parserPrefixeBloc(lignesSection[k]).corps.trim());
+      }
+      if (!estTableauVideOuNon(bloc)) {
+        for (let m = debut; m <= k; m++) out.push(lignesSection[m]);
+      }
+      continue;
+    }
+    if (/^(?:oui|non)\.?$/i.test(t)) continue;
+    if (/^[-•*]\s*$/.test(t)) continue;
+    if (/^(?:[-•*]\s*)?(?:Rendez-vous\s+du\s+patient|Autre|Consignes)\s*:?$/i.test(t)) continue;
+    out.push(lignesSection[k]);
+  }
+  return out;
+}
+
+function supprimerSectionsInutiles(texte) {
+  const ls = texte.split("\n");
+  const resultat = [];
+  let suppr = 0;
+
+  for (let i = 0; i < ls.length; i++) {
+    const { prefixeNorm, corps } = parserPrefixeBloc(ls[i]);
+    const titre = corps.trim();
+    const estEvenements = /^#{2,6}\s+[ÉéEe]v[eéè]nements\s+marquants\s+au\s+cours\s+du\s+s[eé]jour\s*$/i.test(titre);
+    const estPlanif = /^#{2,6}\s+Planification\s+des\s+soins\s*$/i.test(titre);
+    if (!estEvenements && !estPlanif) {
+      resultat.push(ls[i]);
+      continue;
+    }
+
+    let j = i + 1;
+    while (j < ls.length) {
+      const suiv = parserPrefixeBloc(ls[j]);
+      if (suiv.prefixeNorm !== prefixeNorm) break;
+      if (/^\s*#{1,6}\s/.test(suiv.corps)) break;
+      j++;
+    }
+
+    if (estEvenements) {
+      suppr++;
+      i = j - 1;
+      continue;
+    }
+
+    const sectionNettoyee = nettoyerCorpsPlanification(ls.slice(i + 1, j));
+    const nonVides = sectionNettoyee.filter((l) => parserPrefixeBloc(l).corps.trim());
+    if (nonVides.length === 0) {
+      suppr++;
+      i = j - 1;
+      continue;
+    }
+
+    resultat.push(ls[i], ...sectionNettoyee);
+    if (sectionNettoyee.length !== j - (i + 1)) suppr++;
+    i = j - 1;
+  }
+
+  if (!suppr) return { texte, suppr: 0 };
+
+  const out = [];
+  for (let i = 0; i < resultat.length; i++) {
+    const cur = resultat[i];
+    const { prefixeNorm, corps } = parserPrefixeBloc(cur);
+    if (!corps.trim()) {
+      if (out.length === 0) continue;
+      const prev = parserPrefixeBloc(out[out.length - 1]);
+      if (!prev.corps.trim() && prev.prefixeNorm === prefixeNorm) continue;
+    }
+    out.push(cur);
+  }
+  while (out.length > 0 && !parserPrefixeBloc(out[out.length - 1]).corps.trim()) {
+    out.pop();
+  }
+  return { texte: out.join("\n").replace(/\n{3,}/g, "\n\n"), suppr };
+}
+
 function effacer(texte, termes) {
   let total = 0;
   for (const t of termes) texte = texte.replace(construireRegex(t, true), () => { total++; return " "; });
   for (const t of termes) texte = morceaux(texte, t, () => total++);
+  const nettoye = nettoyerChampsEtTitresVides(texte);
+  texte = nettoye.texte;
+  total += nettoye.suppr;
   if (total) texte = texte.replace(/[ \t]{2,}/g, " ").replace(/^[ \t]+|[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n");
   const misEnForme = formaterTitres(texte);
+  const sansInutiles = supprimerSectionsInutiles(misEnForme.texte);
+  const fusionne = fusionnerTableauxAntecedents(sansInutiles.texte);
   return {
-    texte: misEnForme.texte,
+    texte: mettreRubriquesEnGras(fusionne),
     total,
     totalTitres: misEnForme.totalTitres,
-    totalVides: misEnForme.totalVides,
+    totalVides: misEnForme.totalVides + sansInutiles.suppr,
   };
 }
 
@@ -432,10 +734,7 @@ module.exports = class EffaceurPlugin extends Plugin {
   }
 
   async termes() {
-    const notes = this.app.vault.getMarkdownFiles().filter((n) => n.basename === SOURCE);
-    const f = notes.find((n) => n.path.startsWith("Générateur/")) || notes[0];
-    if (!f) return null;
-    return [...(await this.app.vault.read(f)).matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    return lireTermes(this.app);
   }
 
   async effacerNote(view) {
@@ -468,4 +767,11 @@ module.exports = class EffaceurPlugin extends Plugin {
   }
 };
 
-module.exports._test = { effacer, formaterTitres };
+async function lireTermes(app) {
+  const notes = app.vault.getMarkdownFiles().filter((n) => n.basename === SOURCE);
+  const f = notes.find((n) => n.path.startsWith("Générateur/")) || notes[0];
+  if (!f) return null;
+  return [...(await app.vault.read(f)).matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+}
+
+module.exports._test = { effacer, formaterTitres, lireTermes };

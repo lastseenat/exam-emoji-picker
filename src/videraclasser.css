@@ -1,0 +1,11 @@
+.outils-vider-liste {
+  max-height: 180px;
+  overflow-y: auto;
+  margin: 0.5rem 0;
+  padding-left: 1.4rem;
+}
+
+.outils-vider-info {
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+}
