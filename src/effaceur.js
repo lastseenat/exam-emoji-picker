@@ -260,7 +260,7 @@ function formaterTitres(texte) {
     while (j < outLignes.length) {
       if (supprimes.has(j)) { j++; continue; }
       const suiv = parserPrefixeBloc(outLignes[j]);
-      if (suiv.prefixeNorm !== prefixeNorm) {
+      if (prefixeNorm ? suiv.prefixeNorm !== prefixeNorm : /^\s*\[!/.test(suiv.corps)) {
         // On sort du bloc (ex. fin du callout > ) : rien dans ce bloc après le titre
         estVide = true;
         break;
@@ -330,11 +330,11 @@ function construireRegex(terme, souple) {
   const brut = terme.trim();
   // « Service: XX » (ou « Service : XX ») : efface toute la mention jusqu'en fin de ligne sans toucher à « service de ... » en prose
   if (/^Service\s*:\s*X+$/i.test(brut)) {
-    return new RegExp("(?<![\\p{L}\\d])Service\\s*:[^\\n]*", "gu");
+    return new RegExp("(?<![\\p{L}\\d])Service[ \\t]*:[^\\n]*", "gu");
   }
   // « Unité X » : exige la majuscule pour ne pas effacer « unité de soins » en prose
   if (/^Unité\s+X+$/.test(brut)) {
-    return new RegExp("(?<![\\p{L}\\d])Unité\\s*:?\\s*\\d+[A-Za-z0-9-]*(?![\\p{L}\\d])", "gu");
+    return new RegExp("(?<![\\p{L}\\d])Unité[ \\t]*:?[ \\t]*\\d+[A-Za-z0-9-]*(?![\\p{L}\\d])", "gu");
   }
   const parties = brut.split(/(X+|\s+)/).filter((p) => p !== "");
   const motif = parties.map((p, i) => {
@@ -343,9 +343,13 @@ function construireRegex(terme, souple) {
       if (i === parties.length - 1) return `(?:${NOM}|\\S+)`;
       return i === 0 ? BORD : "[^\\n]{1,60}?";
     }
-    if (/^\s+$/.test(p)) return ":?\\s+";
+    if (/^\s+$/.test(p)) {
+      // Avant un « XX » final (ex. « Responsable de la sortie XX »), rester sur la même ligne pour ne pas manger le titre suivant
+      if (i === parties.length - 2 && /^X+$/.test(parties[i + 1])) return ":?[ \\t]+";
+      return ":?(?:[ \\t]|\\n(?![ \\t]*\\n))+";
+    }
     if (!souple) return echapper(p);
-    if (/^né$/i.test(p)) return `${sansCasse(p)}(?:e|\\(e\\))?(?:\\s+[${MAJ}][${MAJ}'’-]*(?![\\p{L}]))*`;
+    if (/^né$/i.test(p)) return `${sansCasse(p)}(?:e|\\(e\\))?(?:[ \\t]+[${MAJ}][${MAJ}'’-]*(?![\\p{L}]))*`;
     return sansCasse(p);
   }).join("");
   // Bornes : pas d'effacement au milieu d'un mot
@@ -384,16 +388,20 @@ function morceaux(texte, terme, compter) {
   const min = 3;
   for (const bloc of blocs) {
     const mots = bloc.split(/\s+/);
+    const couverts = new Array(mots.length).fill(false);
     for (let passe = 0, change = true; passe < 5 && change; passe++) {
       change = false;
       for (let i = 0; i + min <= mots.length; ) {
+        if (couverts[i]) { i++; continue; }
         let pris = 0;
         for (let j = mots.length; j >= i + min && /^\p{Lu}/u.test(mots[i]); j--) {
+          if (j < mots.length && !/^(?:[\p{Lu}\-–—(]|\d)/u.test(mots[j])) continue;
           const candidat = mots.slice(i, j).join(" ");
           if (TITRES_PROTEGES.has(normaliserComparaison(candidat))) continue;
           const re = construireRegex(candidat);
           if (re.test(texte)) {
             texte = texte.replace(construireRegex(candidat), () => { compter(); return " "; });
+            for (let k = i; k < j; k++) couverts[k] = true;
             pris = j - i;
             change = true;
             break;
@@ -572,10 +580,9 @@ function mettreRubriquesEnGras(texte) {
       }
     }
     espacees.push(ligne);
-    const estEntretien = /^#{2,6}\s+Entretien\s+médical\s+d['’]entrée\s*$/i.test(corps.trim());
-    if (estEntretien && i + 1 < lignes.length) {
+    if (estLigneTitreSection(corps) && i + 1 < lignes.length) {
       const suiv = parserPrefixeBloc(lignes[i + 1]);
-      if (suiv.corps.trim() && suiv.prefixeNorm === prefixeNorm) {
+      if (suiv.corps.trim() && (prefixeNorm ? suiv.prefixeNorm === prefixeNorm : !/^\s*\[!/.test(suiv.corps))) {
         espacees.push(prefixeBloc.trimEnd());
       }
     }
@@ -643,7 +650,7 @@ function supprimerSectionsInutiles(texte) {
     let j = i + 1;
     while (j < ls.length) {
       const suiv = parserPrefixeBloc(ls[j]);
-      if (suiv.prefixeNorm !== prefixeNorm) break;
+      if (prefixeNorm ? suiv.prefixeNorm !== prefixeNorm : /^\s*\[!/.test(suiv.corps)) break;
       if (/^\s*#{1,6}\s/.test(suiv.corps)) break;
       j++;
     }
@@ -686,7 +693,7 @@ function supprimerSectionsInutiles(texte) {
   return { texte: out.join("\n").replace(/\n{3,}/g, "\n\n"), suppr };
 }
 
-function effacer(texte, termes) {
+function effacer(texte, termes, options = {}) {
   let total = 0;
   for (const t of termes) texte = texte.replace(construireRegex(t, true), () => { total++; return " "; });
   for (const t of termes) texte = morceaux(texte, t, () => total++);
@@ -694,6 +701,7 @@ function effacer(texte, termes) {
   texte = nettoye.texte;
   total += nettoye.suppr;
   if (total) texte = texte.replace(/[ \t]{2,}/g, " ").replace(/^[ \t]+|[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n");
+  if (options.sansTitres) return { texte, total, totalTitres: 0, totalVides: 0 };
   const misEnForme = formaterTitres(texte);
   const sansInutiles = supprimerSectionsInutiles(misEnForme.texte);
   const fusionne = fusionnerTableauxAntecedents(sansInutiles.texte);

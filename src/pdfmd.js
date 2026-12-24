@@ -1,5 +1,6 @@
 const {
   ItemView,
+  Modal,
   Notice,
   Plugin,
   TFile,
@@ -208,7 +209,34 @@ function buildLineContent(line) {
   }
   styledText = styledText.replace(/\s+/g, " ").trim();
 
-  return { text, styledText, segments, allBold };
+  const endX = items.reduce((mx, it) => {
+    const rawLen = it.str.length;
+    const trLen = it.str.trimEnd().length;
+    const effEnd = trLen < rawLen && rawLen > 0 ? it.x + it.width * (trLen / rawLen) : it.x + it.width;
+    return Math.max(mx, effEnd);
+  }, items[0].x);
+
+  const firstWord = text.split(/\s+/)[0] || "";
+  let firstWordWidth = firstWord.length * line.fontSize * 0.45;
+  if (firstWord) {
+    const it0 = items[0];
+    const trimmed0 = it0.str.trimStart();
+    if (trimmed0.length >= firstWord.length && it0.str.length > 0) {
+      firstWordWidth = (it0.width / it0.str.length) * firstWord.length;
+    } else {
+      let rem = firstWord.length, w = 0;
+      for (const it of items) {
+        if (rem <= 0) break;
+        const s = it.str.trimStart();
+        const take = Math.min(rem, s.length);
+        w = it.x + (it.str.length > 0 ? it.width * (take / it.str.length) : 0) - it0.x;
+        rem -= take;
+      }
+      if (w > 0) firstWordWidth = w;
+    }
+  }
+
+  return { text, styledText, segments, allBold, endX, firstWordWidth };
 }
 
 function computeBodyFontSize(pagesLines) {
@@ -495,7 +523,7 @@ function getHeadingLevel(line, bodySize, detectHeadings) {
   return 0;
 }
 
-function normalizeListLine(plainText, styledText) {
+function normalizeListLine(plainText, styledText, openContext = false) {
   const bulletPlain = plainText.match(/^([•●◦▪▫‣⁃–—\-*])\s+(.+)$/);
   if (bulletPlain) {
     const marker = bulletPlain[1];
@@ -507,7 +535,7 @@ function normalizeListLine(plainText, styledText) {
     return { isList: true, text: `- ${cleaned.trim()}` };
   }
   const numPlain = plainText.match(/^(\d{1,3})[.)]\s+(.+)$/);
-  if (numPlain) {
+  if (numPlain && Number(numPlain[1]) <= 50 && !openContext) {
     const num = numPlain[1];
     const cleaned = styledText.replace(
       new RegExp(`^(\\*\\*\\*|\\*\\*|\\*)?${num}[.)](?:\\1)?\\s+`),
@@ -516,6 +544,13 @@ function normalizeListLine(plainText, styledText) {
     return { isList: true, text: `${num}. ${cleaned.trim()}` };
   }
   return { isList: false, text: styledText };
+}
+
+function canJoinTokenTight(prevText, nextText) {
+  return (
+    (/(?:['’]|\/)$/.test(prevText) && /^[\p{L}\p{N}]/u.test(nextText)) ||
+    (/\d\.$/.test(prevText) && /^\d/.test(nextText))
+  );
 }
 
 function cleanEmptyFormFields(text) {
@@ -549,6 +584,8 @@ function convertPagesToMarkdown(pagesData, options = {}) {
           styledText: content.styledText,
           segments: content.segments,
           allBold: content.allBold,
+          endX: content.endX,
+          firstWordWidth: content.firstWordWidth,
         };
       })
       .filter((l) => l.text.length > 0);
@@ -568,6 +605,11 @@ function convertPagesToMarkdown(pagesData, options = {}) {
   }
 
   const bodySize = computeBodyFontSize(pagesLines);
+  const longEndXs = pagesLines
+    .flat()
+    .filter((l) => l.text.length > 35 && l.fontSize <= bodySize * 1.15 && l.x < 150)
+    .map((l) => l.endX);
+  const rightMargin = longEndXs.length ? Math.max(...longEndXs) : 0;
   const pageBlocks = [];
 
   for (const lines of pagesLines) {
@@ -609,10 +651,24 @@ function convertPagesToMarkdown(pagesData, options = {}) {
         continue;
       }
 
-      const listInfo = normalizeListLine(line.text, line.styledText || line.text);
+      const normalLineStep = Math.max(line.fontSize, bodySize) * 1.7;
+      const yGap = prevLine ? prevLine.y - line.y : 0;
+      const inOpenPara =
+        currentPara !== null &&
+        prevLine !== null &&
+        yGap > 0 &&
+        yGap <= normalLineStep &&
+        (/\([^)]*$/.test(currentPara) || !/[.!?:]$/.test(currentPara));
+
+      const listInfo = normalizeListLine(line.text, line.styledText || line.text, inOpenPara);
       if (listInfo.isList) {
         flushPara();
-        blocks.push({ type: "list", text: listInfo.text });
+        blocks.push({
+          type: "list",
+          text: listInfo.text,
+          lastLine: line.styledText || line.text,
+          x: line.x,
+        });
         prevLine = line;
         i++;
         continue;
@@ -624,8 +680,26 @@ function convertPagesToMarkdown(pagesData, options = {}) {
         i++;
         continue;
       }
-      const yGap = prevLine ? prevLine.y - line.y : 0;
-      const normalLineStep = Math.max(line.fontSize, bodySize) * 1.7;
+
+      const lastBlock = blocks[blocks.length - 1];
+      if (
+        currentPara === null &&
+        lastBlock &&
+        lastBlock.type === "list" &&
+        prevLine !== null &&
+        yGap > 0 &&
+        yGap <= normalLineStep &&
+        !/^(?:->|=>|>|\d+\s*[-/]|MT\s*:)/i.test(lineText) &&
+        !/^[^.!?]{1,40}:$/.test(lineText) &&
+        (!/[.!?:]$/.test(lastBlock.lastLine) || line.x > lastBlock.x + bodySize * 0.8)
+      ) {
+        lastBlock.text += canJoinTokenTight(lastBlock.lastLine, lineText) ? lineText : ` ${lineText}`;
+        lastBlock.lastLine = lineText;
+        prevLine = line;
+        i++;
+        continue;
+      }
+
       const sameBlock =
         currentPara !== null &&
         prevLine !== null &&
@@ -634,7 +708,21 @@ function convertPagesToMarkdown(pagesData, options = {}) {
 
       if (opts.preserveLineBreaks) {
         if (sameBlock) {
-          currentPara += `\n${lineText}`;
+          const spaceWidth = bodySize * 0.35;
+          const margeAtteinte =
+            rightMargin > 0 &&
+            prevLine.endX + spaceWidth + line.firstWordWidth >= rightMargin - bodySize * 0.45 &&
+            !/[.!?:]$/.test(prevLine.text) &&
+            !/^(?:->|=>|>|\d+\s*[-/]|MT\s*:)/i.test(lineText) &&
+            !/^[^.!?]{1,40}:$/.test(lineText) &&
+            Math.abs(line.x - prevLine.x) <= bodySize * 2.5;
+          if (canJoinTokenTight(currentPara, lineText)) {
+            currentPara += lineText;
+          } else if (margeAtteinte) {
+            currentPara += ` ${lineText}`;
+          } else {
+            currentPara += `\n${lineText}`;
+          }
         } else {
           flushPara();
           currentPara = lineText;
@@ -676,7 +764,879 @@ function convertPagesToMarkdown(pagesData, options = {}) {
   return { markdown, charCount: rawCharCount };
 }
 
+// Only flattened RGB bytes enter the new document. Never copy PDF objects.
+async function flattenedPdf(count, render) {
+  const chunks = [], offsets = [0], encoder = new TextEncoder();
+  let length = 0;
+  function put(value) {
+    const bytes = typeof value === "string" ? encoder.encode(value) : value;
+    chunks.push(bytes);
+    length += bytes.length;
+  }
+  function object(id, dict, stream) {
+    offsets[id] = length;
+    put(`${id} 0 obj\n<< ${dict}`);
+    if (stream) {
+      put(` /Length ${stream.length} >>\nstream\n`);
+      put(stream);
+      put("\nendstream");
+    } else put(" >>");
+    put("\nendobj\n");
+  }
+  put("%PDF-1.7\n%âãÏÓ\n");
+  object(1, "/Type /Catalog /Pages 2 0 R");
+  object(2, `/Type /Pages /Count ${count} /Kids [${Array.from({length:count}, (_,i)=>3+i*3+" 0 R").join(" ")}]`);
+  for (let i=0; i<count; i++) {
+    const {canvas, width, height} = await render(i);
+    const id = 3+i*3, w = canvas.width, h = canvas.height;
+    const rgba = canvas.getContext("2d").getImageData(0,0,w,h).data;
+    const rgb = new Uint8Array(w*h*3);
+    for (let j=0,k=0; j<rgba.length; j+=4) {
+      rgb[k++] = rgba[j]; rgb[k++] = rgba[j+1]; rgb[k++] = rgba[j+2];
+    }
+    const zipped = new Blob([rgb]).stream().pipeThrough(new CompressionStream("deflate"));
+    const data = new Uint8Array(await new Response(zipped).arrayBuffer());
+    object(id, `/Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} ${height}] /Resources << /XObject << /Im ${id+2} 0 R >> >> /Contents ${id+1} 0 R`);
+    object(id+1, "", encoder.encode(`q ${width} 0 0 ${height} 0 0 cm /Im Do Q`));
+    object(id+2, `/Type /XObject /Subtype /Image /Width ${w} /Height ${h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode`,data);
+    canvas.width = 0;
+  }
+  const start = length;
+  put(`xref\n0 ${offsets.length}\n0000000000 65535 f \n`);
+  for (const n of offsets.slice(1)) put(String(n).padStart(10,"0")+" 00000 n \n");
+  put(`trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${start}\n%%EOF\n`);
+  return new Blob(chunks).arrayBuffer();
+}
+
+// Local OCR. A job owns its worker and never passes the original PDF to it.
+class LocalOcr {
+  async start() {
+    const [code,model] = ocrAssets();
+    const decode = s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+    const stream = new Blob([decode(code)]).stream().pipeThrough(new DecompressionStream("gzip"));
+    this.url = URL.createObjectURL(new Blob([await new Response(stream).arrayBuffer()],{type:"text/javascript"}));
+    this.worker = new Worker(this.url);
+    await this.call("load",{options:{lstmOnly:true}});
+    await this.call("loadLanguage",{langs:[{code:"fra",data:decode(model)}],options:{cacheMethod:"none",lstmOnly:true}});
+    await this.call("initialize",{langs:"fra",oem:1});
+  }
+  call(action,payload) {
+    return new Promise((resolve,reject)=>{
+      const timer = setTimeout(()=>reject(Error("Délai OCR dépassé")),120000);
+      this.worker.onerror = e=>{clearTimeout(timer);reject(Error(e.message || "OCR indisponible"));};
+      this.worker.onmessage = ({data:m})=>{
+        if(m.status==="progress") return;
+        clearTimeout(timer);
+        if(m.status==="resolve") resolve(m.data);
+        else reject(Error("Échec OCR : "+m.data));
+      };
+      this.worker.postMessage({action,payload,workerId:"local",jobId:action});
+    });
+  }
+  stop() {
+    this.worker?.terminate();
+    if(this.url) URL.revokeObjectURL(this.url);
+  }
+  async words(canvas,width,height,boxes=[]) {
+    if(!this.worker) await this.start();
+    const ratio = 2100/Math.max(canvas.width,canvas.height);
+    if(ratio<1) {
+      const small = document.createElement("canvas");
+      small.width = Math.ceil(canvas.width*ratio);
+      small.height = Math.ceil(canvas.height*ratio);
+      const ctx = small.getContext("2d");
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(canvas,0,0,small.width,small.height);
+      canvas = small;
+    }
+    const blob = await new Promise(resolve=>canvas.toBlob(resolve,"image/png"));
+    const image = new Uint8Array(await blob.arrayBuffer());
+    const {tsv} = await this.call("recognize",{image,options:{},output:{tsv:true}});
+    const words = [];
+    for(const row of tsv.split("\n")) {
+      const col = row.split("\t");
+      if(col[0]!=="5" || !col[11]?.trim()) continue;
+      const [x,y,w,h] = col.slice(6,10).map(Number);
+      if(!(w>0 && h>0)) continue;
+      if(boxes.some(([l,t,r,b])=>x<r*canvas.width && x+w>l*canvas.width && y<b*canvas.height && y+h>t*canvas.height)) continue;
+      const size = h*height/canvas.height;
+      words.push({str:col[11].trim(),width:w*width/canvas.width,height:size,
+        transform:[size,0,0,size,x*width/canvas.width,height-(y+h)*height/canvas.height]});
+    }
+    return words;
+  }
+}
+
+async function searchablePdf(data,layers) {
+  const lib = getRotationLibrary();
+  const pdf = await lib.PDFDocument.load(data,{updateMetadata:false});
+  const font = await pdf.embedFont(lib.StandardFonts.Helvetica);
+  const supported = new Set(font.getCharacterSet());
+  for(const [i,words] of layers.entries()) {
+    if(!words.length) continue;
+    const page = pdf.getPage(i);
+    const key = page.node.newFontDictionary("OCR",font.ref);
+    const ops = [lib.pushGraphicsState(),lib.beginText(),lib.setTextRenderingMode(3)];
+    for(const word of words) {
+      const str = Array.from(word.str.normalize("NFC")).filter(c=>supported.has(c.codePointAt(0))).join("");
+      if(!str) continue;
+      const size = word.height;
+      const sx = word.width/font.widthOfTextAtSize(str,size);
+      if(!Number.isFinite(sx)) continue;
+      ops.push(lib.setFontAndSize(key,size),lib.setTextMatrix(sx,0,0,1,word.transform[4],word.transform[5]),lib.showText(font.encodeText(str)));
+    }
+    page.pushOperators(...ops,lib.endText(),lib.popGraphicsState());
+  }
+  return (await pdf.save()).slice().buffer;
+}
+
+async function readPdfPages(pdfDoc) {
+  const pages = [], ocr = new LocalOcr();
+  let notice;
+  try {
+    for(let i=1;i<=pdfDoc.numPages;i++) {
+      const page = await pdfDoc.getPage(i);
+      const text = await page.getTextContent();
+      const chars = text.items.map(t=>t.str||"").join("").match(/[\p{L}\p{N}]/gu);
+      if((chars?.length||0)>=10) {
+        pages.push(text);
+        continue;
+      }
+      if(!notice) notice = new Notice("Reconnaissance de texte en cours…",0);
+      const {width,height} = page.getViewport({scale:1});
+      const viewport = page.getViewport({scale:Math.min(3,Math.sqrt(14000000/(width*height)),8000/Math.max(width,height))});
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.ceil(viewport.width);
+      canvas.height = Math.ceil(viewport.height);
+      await page.render({canvasContext:canvas.getContext("2d",{alpha:false}),viewport,background:"white"}).promise;
+      const items = await ocr.words(canvas,width,height);
+      canvas.width = 0;
+      pages.push(items.length ? {items,styles:{}} : text);
+    }
+    return pages;
+  } finally { ocr.stop(); notice?.hide(); }
+}
+
+class MaskEditor extends Modal {
+  async onOpen() {
+    this.modalEl.classList.add("oh-mask");
+    const root = this.contentEl;
+    this.bar = root.createDiv();
+    this.status = root.createDiv();
+    this.frame = root.createDiv({cls:"oh-sheet"});
+    try {
+      this.path = this.file.path;
+      this.original = new Uint8Array(await this.app.vault.readBinary(this.file));
+      this.lib = await loadPdfJs();
+      if (this.closed) return;
+      this.task = this.lib.getDocument({data:this.original.slice(), isEvalSupported:false, stopAtErrors:true});
+      this.pdf = await this.task.promise;
+      this.states = Array.from({length:this.pdf.numPages},()=>({boxes:[]}));
+      await this.preview();
+    } catch (e) { this.error(e); }
+  }
+  onClose() {
+    this.closed = true;
+    this.task?.destroy();
+    this.contentEl.empty();
+  }
+  error(e) {
+    if (!this.closed) this.status.textContent = "Erreur PDF — "+e.message;
+  }
+  async render(i) {
+    const page = await this.pdf.getPage(i+1);
+    const state = this.states[i], rotation = page.rotate;
+    const {width,height} = page.getViewport({scale:1,rotation});
+    const scale = Math.min(3, Math.sqrt(14000000/(width*height)), 8000/Math.max(width,height));
+    const viewport = page.getViewport({scale,rotation});
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    const ctx = canvas.getContext("2d",{alpha:false});
+    await page.render({canvasContext:ctx,viewport,background:"white"}).promise;
+    ctx.fillStyle = "#000";
+    for (const [x,y,r,b] of state.boxes) {
+      const l = Math.floor(x*canvas.width), t = Math.floor(y*canvas.height);
+      ctx.fillRect(l,t,Math.ceil(r*canvas.width)-l,Math.ceil(b*canvas.height)-t);
+    }
+    return {canvas,width,height};
+  }
+  async preview() {
+    const samePage = this.shown === this.index;
+    const {scrollLeft,scrollTop} = this.frame;
+    this.shown = this.index;
+    this.bar.empty();
+    this.frame.empty();
+    this.status.textContent = "Chargement…";
+    try {
+      const {canvas} = await this.render(this.index);
+      if (this.closed) return;
+      const s = this.states[this.index];
+      const sheet = this.frame.createDiv();
+      sheet.style.width = '100%';
+      sheet.append(canvas);
+      if (samePage) this.frame.scrollTo(scrollLeft,scrollTop);
+      const outline = sheet.createDiv();
+      let start;
+      const point = e => {
+        const rect = canvas.getBoundingClientRect();
+        return [(e.clientX-rect.left)/rect.width,(e.clientY-rect.top)/rect.height].map(v=>Math.max(0,Math.min(1,v)));
+      };
+      const box = e => {
+        const [x,y] = point(e), [a,b] = start;
+        return [Math.min(a,x),Math.min(b,y),Math.max(a,x),Math.max(b,y)];
+      };
+      canvas.onpointerdown = e => {
+        if (this.saving || !e.isPrimary || e.button !== 0) return;
+        canvas.setPointerCapture(e.pointerId);
+        start = point(e);
+      };
+      canvas.onpointermove = e => {
+        if (!start || !e.isPrimary) return;
+        const [x,y,r,b] = box(e);
+        outline.style.cssText = `left:${100*x}%;top:${100*y}%;width:${100*(r-x)}%;height:${100*(b-y)}%`;
+      };
+      canvas.onlostpointercapture = () => { start = null; outline.style.cssText = ""; };
+      canvas.onpointerup = e => {
+        if (!start || !e.isPrimary) return;
+        const coords = box(e), [x,y,r,b] = coords;
+        if (r>x && b>y) {
+          s.boxes.push(coords);
+          const mask = sheet.createDiv();
+          mask.style.cssText = `left:${100*x}%;top:${100*y}%;width:${100*(r-x)}%;height:${100*(b-y)}%`;
+          masks.push(mask);
+          update();
+        }
+      };
+      const button = (text,fn,disabled=false) => {
+        const b = this.bar.createEl("button",{text});
+        b.disabled = disabled;
+        b.onclick = fn;
+        return b;
+      };
+      const masks = [];
+      const undo = button("Annuler le dernier rectangle",()=>{
+        s.boxes.pop();
+        masks.pop().remove();
+        update();
+      });
+      const save = button("Enregistrer",()=>this.save());
+      save.classList.add("mod-cta");
+      const update = () => { undo.disabled = save.disabled = !s.boxes.length; };
+      update();
+      this.status.textContent = this.file.name+" · Page "+(this.index+1)+" — Tracez vos rectangles. Le masquage devient définitif à l’enregistrement.";
+    } catch(e) { this.error(e); }
+  }
+  async save() {
+    if (!this.states[this.index].boxes.length || this.saving) return;
+    this.saving = true;
+    this.bar.empty();
+    try {
+      const ocr = new LocalOcr(), layers = [];
+      let data, failed = false;
+      try {
+        data = await flattenedPdf(this.states.length,async i=>{
+          this.status.textContent = "Masquage et OCR · Page "+(i+1)+" / "+this.states.length;
+          const rendered = await this.render(i);
+          if(!failed) {
+            try {
+              layers.push(await ocr.words(rendered.canvas,rendered.width,rendered.height,this.states[i].boxes));
+            } catch { failed = true; }
+          }
+          return rendered;
+        });
+        if(!failed && layers.some(words=>words.length)) {
+          try { data = await searchablePdf(data,layers); }
+          catch { failed = true; }
+        } else failed = true;
+      } finally { ocr.stop(); }
+      const check = this.lib.getDocument({data:new Uint8Array(data.slice(0)),stopAtErrors:true});
+      try {
+        const doc = await check.promise;
+        if (doc.numPages !== this.states.length) throw Error("Pages manquantes");
+        for(let i=1;i<=doc.numPages;i++) await (await doc.getPage(i)).getOperatorList();
+      } finally { await check.destroy(); }
+      const vault = this.app.vault;
+      const same = (a,b)=>a.byteLength===b.byteLength && a.every((v,i)=>v===b[i]);
+      const current = new Uint8Array(await vault.readBinary(this.file));
+      if(this.closed) return;
+      if(this.file.path!==this.path || !same(current,this.original)) throw Error("Fichier modifié entre-temps. Rouvrez-le.");
+      await vault.modifyBinary(this.file,data);
+      if(!same(new Uint8Array(await vault.readBinary(this.file)),new Uint8Array(data))) throw Error("Écriture à vérifier sur disque");
+      new Notice(failed ? "PDF masqué enregistré sans texte OCR exploitable" : "PDF masqué enregistré avec OCR");
+      this.close();
+    } catch(e) { this.error(e); }
+  }
+}
+
+// Nettoyage propre aux FHR, après mise en forme des rubriques.
+// Formulaire des urgences : les valeurs sont coupées verticalement dans les cellules.
+function constantesUrgences(pages) {
+  const labels = ["Date/H","F","T°","F","Satura","Dé","Avec","PA","PA","glycé","doul","doul","Glas","Po","taille","Stat","NIH"];
+  const noms = ["","FC","T°","FR","Sat","Débit O²","","PA","PAM","Glycémie","EVS","EN","Glasgow","VVP","Taille","Statut COVID","NIHSS"];
+  for (const page of pages) {
+    const cells = page.items.filter(t=>t.str?.trim()).map(t=>({x:t.transform[4],y:t.transform[5],s:t.str.trim()}));
+    const header = cells.find(t=>/^Date\b/i.test(t.s) && cells.some(u=>Math.abs(u.y-t.y)<3 && /Satura/i.test(u.s)));
+    if (!header) continue;
+    const compact = s=>s.normalize("NFC").replace(/\s/g,"").toLowerCase();
+    const top = cells.filter(t=>Math.abs(t.y-header.y)<3).sort((a,b)=>a.x-b.x);
+    if(compact(top.map(t=>t.s).join(""))!==compact(labels.join(""))) continue;
+    // Positions relatives du formulaire. PDF.js peut fractionner les titres ou les valeurs.
+    const offsets=[0,46,67,90,108,150,176,211,242,267,303,337,370,406,430,466,496];
+    const scale=(top.at(-1).x-header.x)/offsets.at(-1);
+    if(Math.abs(scale-1)>0.05) continue;
+    const cols=offsets.map((dx,i)=>top.length===labels.length ? top[i].x : header.x+dx*scale);
+    const end = cells.filter(t=>t.y<header.y && /^(?:Poids\b|Observations\s*:)/i.test(t.s)).sort((a,b)=>b.y-a.y)[0];
+    if (!end) continue;
+    const rows = cells.filter(t=>t.y<header.y && t.y>end.y && Math.abs(t.x-header.x)<5 && /^\d\d\//.test(compact(t.s))).sort((a,b)=>b.y-a.y);
+    if (!rows.length) continue;
+    const output = [];
+    for (const [i,row] of rows.entries()) {
+      const values = labels.map(()=>"");
+      const bottom = rows[i+1]?.y ?? end.y;
+      for(const c of cells.filter(t=>t.y<=row.y+3 && t.y>bottom+3).sort((a,b)=>Math.abs(a.y-b.y)<3?a.x-b.x:b.y-a.y)){
+        const k = cols.findLastIndex(x=>c.x>=x-5);
+        if(k<0 || c.x>cols.at(-1)+32) return null;
+        values[k]+=c.s.replace(/\s+/g,"");
+      }
+      const date=values[0].match(/^(\d\d\/\d\d\/(?:\d{4}|\d{2}))(\d\dh\d\d)$/);
+      if(!date) return null;
+      values[6]=values[6].replace(/^enairambiant$/i,"en air ambiant");
+      values[7]=values[7].replace(/^([GD])(?=\d)/,"$1 ");
+      if(values[4] && values[6]==="en air ambiant") {
+        values[4]+=" "+values[6];
+        values[6]="";
+      }
+      values[0]=date[1]+" "+date[2];
+      output.push(values);
+    }
+    noms[0]="Date et heure";
+    noms[6]="O₂";
+    const used=noms.map((_,k)=>k).filter(k=>output.some(r=>r[k]));
+    const line=r=>"| "+used.map(k=>r[k].replaceAll("|","\\|")).join(" | ")+" |";
+    return [line(noms),line(noms.map(()=>"---")),...output.map(line)].join("\n");
+  }
+  return null;
+}
+
+function nettoyerUrgences(text,pages) {
+  const motif = text.search(/^(?:#+\s*)?(?:\*\*)?Motif\s*:/im);
+  const header = text.slice(0,motif);
+  if(motif<0 || !/compte[- ]rendu urgences|d['’]Accueil des\s*(?:#+\s*)?Urgences/i.test(header)
+      || !/Date d['’]entrée\s*:/i.test(header)) return text;
+  const entree = header.match(/Date d['’]entrée\s*:\s*\d{1,2}\/\d{1,2}\/\d{2,4}(?: à \d{1,2}h\d{2})?/i);
+  const adresse = header.match(/^Adressé par\s*:\s*([^\n]*?)(?:\s*courrier médical\s*:.*)?$/im);
+  if(/^(?:#+\s*)?(?:Observation|Antécédents|Traitement|Allergies|Histoire|Examen clinique|Surveillances)\b/im.test(header)) return text;
+  const debut = [entree?.[0],adresse?.[1]?.trim() && "Adressé par : "+adresse[1].trim()].filter(Boolean);
+  let body = text.slice(motif)
+    .replace(/^### Antécédents\n+\/Allergies déclarés à l['’]accueil par le patient\s*:\s*Aucun\/ Aucune[ \t]*$/gim,"")
+    .replace(/^### Antécédents\n+validés par le médecin\s*:\s*(?=Surveillances et constantes)/gim,"")
+    .replace(/^(?:#+\s*)?(?:Observations?(?: médicales| paramédicales| de sortie)?|Administrations\/Réalisation d['’]actes ou d['’]imageries)\s*:[ \t]*$/gim,"")
+    .replace(/ *\(faire bon papier\)/gi,"")
+    .replace(/^[A-Z]\d\d(?:\.[\dA-Z.+-]+)? +[-–] +[^\n]+$/gm,"")
+    .replace(/^Ordonnance de sortie\s*:\s*(?=Orientation\s*:|$)/gim,"")
+    .replace(/^Orientation\s*: *Hospitalisation sur site \(hospitalisé[e]? en [^\n]*sous responsabilité [^\n]*\)[ \t]*$/gim,"")
+    .replace(/^\d\d\/\d\d\/\d{4} à \d\dh\d\d par (?:Interne|Docteur) [^\n]+$/gm,"")
+    .replace(/^Médecin sénior\s*: *Docteur [^\n]+$/gim,"");
+  const mesures = constantesUrgences(pages);
+  if(mesures) body=body.replace(/^Surveillances et constantes relevées aux urgences\s*:\s*(?:\|[ \t]*)?Date\s*\/\s*H[^\n]*\n[\s\S]*?(?=^(?:\*\*)?Poids(?:\*\*)?\s*:)/im,
+    "Surveillances et constantes :\n\n"+mesures+"\n\n");
+  return (debut.join("\n")+"\n\n"+body).replace(/\n{3,}/g,"\n\n").trim();
+}
+
+// Les observations datées de cette fiche sont du texte libre.
+// Conserver les lignes géométriques avant toute détection générique de titres et tableaux.
+function lignesFormulaire(page, accepte=()=>true) {
+  const rows=[];
+  for(const item of page.items) {
+    if(!item.str?.trim()) continue;
+    const [, , , , x,y]=item.transform;
+    if(!accepte(x,y,item.str)) continue;
+    let row=rows.find(r=>Math.abs(r.y-y)<2.5);
+    if(!row) rows.push(row={y,parts:[]});
+    const size = Math.hypot(item.transform[2] || 0, item.transform[3] || 0) || item.height || 11;
+    row.parts.push({x,end:x+item.width,s:item.str,size,fontName:item.fontName||""});
+  }
+  return rows.sort((a,b)=>b.y-a.y).map(r=>{
+    r.parts.sort((a,b)=>a.x-b.x);
+    let s="",end=0;
+    for(const p of r.parts) {
+      if(s && !/\s$/.test(s) && p.x-end>1 && !/^[,.)]/.test(p.s)) s+=" ";
+      s+=p.s;
+      end=p.end;
+    }
+    return {...r,s:s.trim().replace(/\s+/g," ")};
+  });
+}
+
+function joindreParties(parts) {
+  const sorted=[...parts].sort((a,b)=>a.x-b.x);
+  let s="",end=0;
+  for(const p of sorted) {
+    if(s && !/\s$/.test(s) && p.x-end>1 && !/^[,.)]/.test(p.s)) s+=" ";
+    s+=p.s;
+    end=p.end;
+  }
+  return s.trim().replace(/\s+/g," ");
+}
+
+function baisserCasseSiMajuscules(texte) {
+  const maj=(texte.match(/\p{Lu}/gu)||[]).length;
+  const min=(texte.match(/\p{Ll}/gu)||[]).length;
+  if(maj<10 || maj/(maj+min)<0.75) return texte;
+  let out=texte.toLowerCase();
+  out=out
+    .replace(/(\d\s*)(?:mmol|µmol|μmol|mg|g)\/l\b/gi,(m,p)=>p+m.slice(p.length).replace(/\/l$/i,"/L"))
+    .replace(/(\d\s*)g\/dl\b/gi,"$1g/dL")
+    .replace(/(\d\s*)(?:ml|dl)\b/gi,(m,p)=>p+(m.slice(p.length).toLowerCase()==="ml"?"mL":"dL"))
+    .replace(/(\d\s*)mmhg\b/gi,"$1mmHg")
+    .replace(/(\d\s*)ui\b/gi,"$1UI");
+  out=out.replace(
+    /\b(ecg|ett|tdm|irm|hta|bav|avc|ait|crp|inr|tca|tp|nfs|hb|gb|pnn|plq|omi|tj|rhj|sad|vmi|eer|lata|hdj|bmr|rac|tvp|bpco|saos|mir|csg|uhcd|sau|smur|gcs|eva|evs|iv|po|sc|aa)\b/g,
+    m=>m.toUpperCase()
+  );
+  out=out.replace(
+    /\b(cuisse|jambe|bras|main|pied|genou|hanche|épaule|epaule|coude|poignet|cheville|poumon|base|lobe|flanc|côté|cote|oeil|œil|oreille|hémiface|hemiface)\s+([gd])\b/g,
+    (_,organe,cote)=>`${organe} ${cote.toUpperCase()}`
+  );
+  out=out.replace(/(^|[.!?]\s+|\n(?:\s*[-•*]\s+|(?=\p{Ll}[^\n]*:)))(\p{Ll})/gu,(_,sep,ch)=>sep+ch.toUpperCase());
+  return out;
+}
+
+function consultationLocale(pages) {
+  const lignes=pages.flatMap(p=>lignesFormulaire(p).map(r=>r.s));
+  if(!/^Fiche de consultation$/i.test(lignes[0]) ||
+      !lignes.some(s=>/^Date\s+\d+\/\d+\/\d+/.test(s)) ||
+      !lignes.some(s=>/^Contexte pathologique$/i.test(s))) return null;
+  const sections=[{titre:"Consultation",contenu:[]}];
+  for(let s of lignes) {
+    if(/^(?:Fiche de consultation(?:\s*[-–].*)?|Service\s*:.*|Patient\s*:.*|Aucun diagnostic renseigné\.?|\d+\s*\/\s*\d+|Observations\s*:?)$/i.test(s)) continue;
+    const m=s.match(/^(Motif|Antécédents|Diagnostics|Contexte pathologique|Examens cliniques et complémentaires|Conclusions?|À revoir dans)(?:\s*:?\s+(.*)|\s*:?)$/i);
+    if(m) {
+      sections.push({titre:m[1],contenu:[]});
+      s=m[2]||"";
+    }
+    if(/^Poids\b/.test(s)) s=s.replace(/^Poids\s*kg\b/i,"").replace(/\bTaille\s*cm\b/i,"").replace(/IMC\s*(?:0(?:[.,]0+)?)?\s*kg\/m[²2]/i,"").trim();
+    s=s.replace(/^Date (\d+\/\d+\/\d+)\s*Consultation$/,"Date : $1").replace(/^Médecin (?!:)/,"Médecin : ");
+    if(s) sections.at(-1).contenu.push(s);
+  }
+  return sections.filter(s=>s.contenu.length).map(s=>"### "+s.titre+"\n\n"+s.contenu.join("\n")).join("\n\n");
+}
+
+function formaterLigneTraitementChu(ligne) {
+  let out = ligne
+    .replace(/\(\s*Aux\s+repas(?:\s*\((\d{1,2}h(?:\s*-\s*\d{1,2}h)*)\))?\s*\)/gi, (_, h) => {
+      const n = h ? h.split("-").length : 0;
+      return n > 0 ? `(${n}/j)` : "";
+    })
+    .replace(/\s*\(\s*\d{1,2}h(?:\s*-\s*\d{1,2}h)*\s*\)/gi, "");
+  out = out.replace(/,\s*Voie\s+d['’]adm\.?\s*:\s*([^,(]+?)(?=\s*(?:\(|,|$))/gi, (_, voie) => {
+    const v = voie.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    const map = {
+      "per os": "PO",
+      "sous-cutane": "SC",
+      "sous cutane": "SC",
+      "intraveineux": "IV",
+      "intramusculaire": "IM",
+      "cutane": "cutané",
+      "vaginal": "vaginal",
+      "inhale": "inhalé",
+      "ophtalmique": "ophtalmique",
+      "rectal": "rectal",
+      "sublingual": "sublingual",
+    };
+    return ", " + (map[v] || voie.trim().toLowerCase());
+  });
+  return out
+    .replace(/\s+\bpo,\s*PO\b/gi, ", PO")
+    .replace(/\s+\)/g, ")")
+    .replace(/\(\s*\)/g, "")
+    .replace(/\s+,/g, ",")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
+function courrierMontpied(pages,md) {
+  const cle=s=>s.normalize("NFD").toLowerCase().replace(/[^a-z0-9]/g,"");
+  const debut=cle(pages[0].items.map(t=>t.str||"").join("")+"\n"+md);
+  if(!debut.includes("compterendudhospitalisation") ||
+     !(debut.includes("gabrielmontpied") || (debut.includes("clermontferrand") && debut.includes("finess"))) ||
+     !debut.includes("motifdhospitalisation")) return null;
+  const out=["# Compte rendu d’hospitalisation",""];
+  const titres={motifdhospitalisation:"Motif d’hospitalisation",antecedents:"Antécédents",
+    histoiredelamaladie:"Histoire de la maladie",aladmissiondansleservice:"À l’admission dans le service",
+    evolutiondansleservice:"Évolution dans le service",conclusion:"Conclusion",traitementdesortie:"Traitement de sortie"};
+  let commence=false, constantes=false, attenteMt=false, inTraitement=false;
+  let conclusionLignes=null, prevConcY=null, prevTraitementX=null;
+  const traitLines=[];
+  const flushConclusion=()=>{
+    if(!conclusionLignes) return;
+    const texte=baisserCasseSiMajuscules(conclusionLignes.join("\n"));
+    if(texte) out.push(texte);
+    conclusionLignes=null;
+    prevConcY=null;
+  };
+  const flushTraitement=()=>{
+    if(!traitLines.length) return;
+    for(const l of traitLines) out.push(formaterLigneTraitementChu(l));
+    traitLines.length=0;
+    inTraitement=false;
+    prevTraitementX=null;
+  };
+  const pushConclusion=(s,y)=>{
+    const estNouveauBloc=/^(?:[-•*]\s|DIAGNOSTIC\s+PRINCIPAL\b|VMI\b)/i.test(s);
+    const saut=(prevConcY!==null && prevConcY-y>16);
+    if(!conclusionLignes.length || estNouveauBloc || saut || /:\s*$/.test(conclusionLignes.at(-1))) {
+      conclusionLignes.push(s);
+    } else {
+      const prev=conclusionLignes.at(-1);
+      const sep=canJoinTokenTight(prev,s) ? "" : " ";
+      conclusionLignes[conclusionLignes.length-1]=prev+sep+s;
+    }
+    prevConcY=y;
+  };
+  for(const [i,page] of pages.entries()) {
+    let tableau=false, tableCols=null;
+    const tableLeft=[], tableRight=[];
+    const pied=page.items.find(t=>/^(?:Référence patient CH|Secrétariat$)/i.test(t.str.trim()) && t.transform[5]<80);
+    const lignes=lignesFormulaire(page,(x,y)=>y<750 && (i>0 ? y>Math.max(33,pied?.transform[5]||0) : y>81 && x>165));
+    const flushTableau=()=>{
+      const rows=[...tableLeft,...tableRight].filter(r=>!r.skip);
+      if(rows.length) {
+        out.push("","| Critère | Valeur |","| --- | --- |");
+        for(const r of rows) out.push("| "+r.label.replace(/\|/g,"\\|")+" | "+r.val.replace(/\|/g,"\\|")+" |");
+      }
+      tableau=false;
+      tableLeft.length=0;
+      tableRight.length=0;
+    };
+    for(const {y,s,parts} of lignes) {
+      const key=cle(s.split(":")[0].replace(/^\s*\d+\s*[°º.)-]\s*/,""));
+      if(/^(?:finess|nfiness|referencepatientchu|secretariat|sallesdesoins|cadredesante|chuclermontferrand|63003clermontferrand|58ruemontalembert|t[eé]l\d{6})/.test(cle(s))) continue;
+      if(!commence) {
+        if(key==="motifdhospitalisation") { attenteMt=false; commence=true; }
+        else {
+          if(/^M[ÉE]DECIN\s+TRAITANT\s*:/i.test(s)) {
+            const apres=s.slice(s.indexOf(":")+1).trim();
+            if(apres) { out.push("Médecin traitant : "+apres); attenteMt=false; }
+            else attenteMt=true;
+          } else if(attenteMt) {
+            if(/^(?:M[ÉE]DECINS?\s+correspondants|Destinataires|Date\s+d['’]|En\s+provenance|[ÀA]\s+destination|Service\s*:|Cher\s+Confr[èe]re)/i.test(s)) {
+              attenteMt=false;
+            } else {
+              out.push("Médecin traitant : "+s);
+              attenteMt=false;
+            }
+          } else if(/^(?:Date d['’](?:entrée|sortie)\s*:\s*\d|En provenance de\s+\S|[ÀA] destination de\s+\S)/i.test(s)) {
+            out.push(s);
+          }
+          continue;
+        }
+      }
+      if(/^(courrierrelupar|compterendudhospitalisationsigne)/.test(cle(s))) { flushConclusion(); flushTraitement(); flushTableau(); break; }
+      if(/^poidsdesortie/.test(cle(s)) && cle(s).includes("bmr")) {
+        flushConclusion();
+        flushTraitement();
+        tableau=true;
+        const leftX=parts.find(p=>p.x<260)?.x??60;
+        const rightX=parts.find(p=>p.x>=300 && /bmr/i.test(p.s))?.x??323;
+        tableCols=[[0,262,318,tableLeft,leftX],[318,485,600,tableRight,rightX]];
+      }
+      if(tableau) {
+        for(const [a,b,c,liste,baseX] of tableCols) {
+          const lp=parts.filter(p=>p.x>=a && p.x<b);
+          const vp=parts.filter(p=>p.x>=b && p.x<c);
+          const label=joindreParties(lp);
+          let val=joindreParties(vp);
+          const estNon=/^non$/i.test(val);
+          const vide=!val || /^(?:kg|µmol\/l|μmol\/l)$/i.test(val);
+          if(!vide && label) {
+            val=val.replace(/^oui$/i,"Oui");
+            liste.push({label,val,y,skip:estNon});
+          } else if(vide && label && liste.length) {
+            const prev=liste[liste.length-1];
+            const indent=lp[0]?.x??baseX;
+            if(prev.y-y>0 && prev.y-y<=14 && indent<=baseX+15 && !/^(?:Délirium|Présence|Transfusions)/i.test(prev.label)) {
+              prev.label+=" "+label;
+              prev.y=y;
+            }
+          }
+        }
+        continue;
+      }
+      if(key==="examencliniquealentreedansleservice" && !s.split(":")[1]?.trim()) { constantes=true; continue; }
+      if(constantes && /^(?:taillem|poidskg|imc)/.test(cle(s))) {
+        if(!/\d/.test(s.replace(/#\s*DIV\s*\/\s*0\s*!|SpO\s*[2₂]/gi,""))) continue;
+      } else constantes=false;
+      if(/^(?:INFECTION NOSOCOMIALE|EVENEMENT INDESIRABLE).*OUI\/NON$/i.test(s)) continue;
+      if(/^(DIAGNOSTIC PRINCIPAL|VMI\b)/i.test(s)){
+        const positif=s.split(";").map(t=>t.trim()).filter(t=>t && !/:\s*NON$/i.test(t));
+        if(positif.length) {
+          if(conclusionLignes) pushConclusion(positif.join(", "),y);
+          else out.push(positif.join(", "));
+        }
+        continue;
+      }
+      if(Object.hasOwn(titres,key)) {
+        flushConclusion();
+        flushTraitement();
+        out.push("","### "+titres[key],"");
+        const suite=s.includes(":") ? s.split(":").slice(1).join(":").trim() : "";
+        if(key==="conclusion") {
+          conclusionLignes=[];
+          if(suite) pushConclusion(suite,y);
+        } else if(key==="traitementdesortie") {
+          inTraitement=true;
+          if(suite) traitLines.push(suite);
+        } else if(suite) out.push(suite);
+      } else if(conclusionLignes) {
+        pushConclusion(s,y);
+      } else if(inTraitement) {
+        const x0=parts[0]?.x??0;
+        if(traitLines.length && prevTraitementX!==null && x0>prevTraitementX+4) {
+          traitLines[traitLines.length-1]+=" "+s;
+        } else {
+          traitLines.push(s);
+          prevTraitementX=x0;
+        }
+      } else if(/^(?:(?:Sur le|Au) plan .+|Traitement habituel|Mode de Vie|Examen clinique)\s*:\s*$/i.test(s)) {
+        out.push("","**"+s+"**");
+      } else out.push(s);
+    }
+    if(tableau) flushTableau();
+  }
+  flushConclusion();
+  flushTraitement();
+  if(!commence || !out.some(s=>s && !s.startsWith("#") && s.length>30))
+    throw Error("Lecture du compte rendu CHU incomplète. PDF conservé.");
+  return out.join("\n").replace(/\n{3,}/g,"\n\n").trim();
+}
+
+function imagerieRiom(pages) {
+  if(!pages.length) return null;
+  const p0=lignesFormulaire(pages[0]);
+  const estImagerie=p0.some(r=>/SERVICE\s+D['’]IMAGERIE\s+M[ÉE]DICALE/i.test(r.s)) &&
+    p0.some(r=>/CENTRE\s+HOSPITALIER|Guy\s+Thomas|Radiodiagnostic/i.test(r.s));
+  if(!estImagerie) return null;
+  const ancre=p0.filter(r=>r.parts[0].x>=100 && /^(?:Indication|Technique|R[ée]sultats|Conclusion|Prescrit\s+par)\b/i.test(r.s))
+    .map(r=>r.parts[0].x);
+  const sidebarX=ancre.length ? Math.max(120,Math.min(...ancre)-18) : 135;
+
+  let titreExamen="", meta=[], radiologue="", dernierMedecin="", attentePrescripteur=false, attenteValidateur=false;
+  const sections=[];
+  let active=null;
+  const ajouterSection=(titre)=>{ active={titre,lignes:[],estConclusion:/^Conclusion$/i.test(titre),estTechnique:/^Technique$/i.test(titre)}; sections.push(active); };
+
+  for(const [i,page] of pages.entries()) {
+    const toutes=lignesFormulaire(page);
+    const pageNum=toutes.find(r=>/^Page\s+\d+\s+sur\s+\d+$/i.test(r.s));
+    const maxY=pageNum ? pageNum.y-3 : (i===0 ? 740 : 770);
+    const pied=i===0 ? toutes.find(r=>r.y<80 && /Toute\s+correspondance/i.test(r.s)) : null;
+    const minY=pied ? pied.y+8 : (i===0 ? 55 : 25);
+    const lignes=lignesFormulaire(page,(x,y)=>y<maxY && y>minY && x>=(i===0 ? sidebarX : 115));
+
+    let stop=false;
+    for(const {s,parts} of lignes) {
+      if(attenteValidateur) {
+        if(!radiologue && s && !/^Destinataires?\s*:/i.test(s)) radiologue="Dr "+s;
+        attenteValidateur=false;
+      }
+      const mVal=s.match(/^Compte-rendu\s+valid[ée]\s+électroniquement(?:\s+le\s+\S+)?\s+par(?:\s+(.+))?$/i);
+      if(mVal) {
+        if(!radiologue) {
+          if(mVal[1]?.trim()) radiologue="Dr "+mVal[1].trim();
+          else attenteValidateur=true;
+        }
+        if(!attenteValidateur) { stop=true; break; }
+        continue;
+      }
+      if(/^Destinataires?\s*:/i.test(s)) { stop=true; break; }
+      const maxSize=Math.max(...parts.map(p=>p.size||11));
+      const x0=parts[0].x;
+      if(!titreExamen) {
+        const estTitre=maxSize>=13 || /^(?:SCANNER|RADIOGRAPHIE|ECHOGRAPHIE|ÉCHOGRAPHIE|IRM|DOPPLER|MAMMOGRAPHIE|SÉNOLOGIE|SENOLOGIE|ARTHRO|COROSCANNER|ANGIOSCANNER)\b/.test(s);
+        if(estTitre) { titreExamen=s; continue; }
+        if(/^Examen\s+du\s+\d/i.test(s)) { meta.push(s); attentePrescripteur=false; continue; }
+        if(/^Prescrit\s+par\s*:/i.test(s)) {
+          const suite=s.slice(s.indexOf(":")+1).trim();
+          if(suite) { meta.push("Prescrit par : "+suite); attentePrescripteur=false; }
+          else attentePrescripteur=true;
+          continue;
+        }
+        if(attentePrescripteur) { meta.push("Prescrit par : "+s); attentePrescripteur=false; continue; }
+        continue;
+      }
+      if(!active && (maxSize<=8.5 || /^\d{4}-\d{4,}(?:,\d{4}-\d{4,})*$/.test(s) || /^(?:Scanner\s+Ascend|GE\s+REVOLUTION)\b/i.test(s))) continue;
+      if(active?.estConclusion) {
+        if(x0>=300 && /^(?:Dr|Docteur|Pr)\.?\s+/i.test(s)) { dernierMedecin=s; continue; }
+        if(/^Radiologue\b/i.test(s)) { if(dernierMedecin && !radiologue) radiologue=dernierMedecin; continue; }
+        if(x0>=350) continue;
+      }
+
+      const sec=s.match(/^(Indication|Technique|R[ée]sultats|Conclusion)\s*:?$/i);
+      if(sec) {
+        const canon={indication:"Indication",technique:"Technique",resultats:"Résultats",résultats:"Résultats",conclusion:"Conclusion"}[sec[1].toLowerCase()] || sec[1];
+        ajouterSection(canon);
+        continue;
+      }
+      if(!active) continue;
+      if(active.estTechnique && ((x0>=175 && active.lignes.length) || /^(?:DLP|PDL|PDS|CTDI\w*|IDSV|Dosim[ée]trie)\s*:|^(?:OMNIPAQUE|XENETIX|IOMERON|IOPAMIRON|ULTRAVIST|VISIPAQUE|DOTAREM|GADOVIST|MULTIHANCE|PROHANCE|PRIMOVIST|MAGNEVIST|ACCUPAQ|TELEBRIX|HEXABRIX)\b/i.test(s))) {
+        continue;
+      }
+      if(s.length<=45 && /:\s*$/.test(s)) {
+        active.lignes.push({text:"\n**"+s+"**\n",raw:s,x:x0,fixe:true});
+        continue;
+      }
+      const prev=active.lignes.at(-1);
+      const estPuce=/^(?:[-•*]|->|=>|>|\d+[.)])\s/.test(s);
+      const joindre=prev && !prev.fixe && !estPuce && (!/[.!?:]$/.test(prev.raw) || (x0<154.5 && prev.x>=154.5));
+      if(joindre) {
+        let sep=" ";
+        if(canJoinTokenTight(prev.raw,s) || (/[\p{L}]-$/u.test(prev.raw) && /^[\p{Ll}]/u.test(s))) sep="";
+        prev.text+=sep+s;
+        prev.raw+=sep+s;
+        prev.x=x0;
+      } else {
+        active.lignes.push({text:s,raw:s,x:x0,fixe:false});
+      }
+    }
+    if(stop) break;
+  }
+
+  if(!titreExamen || !sections.some(sec=>sec.lignes.length)) return null;
+  const out=["# "+titreExamen];
+  if(meta.length) out.push("",meta.join("\n"));
+  for(const sec of sections) {
+    if(!sec.lignes.length) continue;
+    let corps=sec.lignes.map(l=>l.text).join("\n").replace(/\n{3,}/g,"\n\n").trim();
+    if(sec.estConclusion) corps=baisserCasseSiMajuscules(corps);
+    out.push("","### "+sec.titre,"",corps);
+  }
+  if(radiologue) out.push("","Radiologue : "+radiologue);
+  return out.join("\n").replace(/\n{3,}/g,"\n\n").trim();
+}
+
+function formatSpecial(pages,md) {
+  const premier=pages[0]?.items.find(t=>t.str?.trim() && t.transform[5]>740)?.str.trim();
+  if(estFichePathologie(md) || (/^Pathologie$/i.test(premier) && /\bIntervenant\b/i.test(md))) {
+    const contenu=md.replace(/^(?:(?:#{1,6}[ \t]+)?(?:\*\*)?(?:Pathologie[ \t]*:?|Service[ \t]*:[^\n]*|Patient[ \t]*:[^\n]*)(?:\*\*)?\s*\n)+/i,"");
+    return formaterPathologie("Pathologie\n"+contenu);
+  }
+  return consultationLocale(pages) || courrierMontpied(pages,md) || imagerieRiom(pages);
+}
+
+function estFichePathologie(md) {
+  const debut = md.trimStart().split(/\r?\n/).slice(0,20);
+  const titre = /^(?:#{1,6}\s+)?Pathologie\s*:?\s*$/i;
+  return titre.test(debut[0]) && debut.slice(1).some(l=>titre.test(l.trim())) &&
+    /^Intervenant\b[^\n]*\bDate\s*:?\s*\d{1,2}\/\d{1,2}\/\d{4}/im.test(md);
+}
+
+function formaterPathologie(md) {
+  const lignes = md.trim().split(/\r?\n/);
+  const sections = [];
+  for (const ligne of lignes) {
+    const nom = ligne.trim().replace(/^#{1,6}\s+/, "").replace(/\*\*/g,"").replace(/\s*:$/,"");
+    if (!sections.length && /^Pathologie$/i.test(nom)) {
+      sections.push({titre:"Pathologie", contenu:[]});
+      continue;
+    }
+    const active = sections.at(-1);
+    if (!active) return md;
+    if (sections.length===1 && !active.contenu.some(l=>l.trim())) {
+      if (/^(?:Service\s*:.*|Pathologie)$/i.test(nom)) continue;
+    }
+    const rubrique = ["Synthèse","EGS","Famille"].find(t=>t.toLowerCase()===nom.toLowerCase());
+    if (rubrique) sections.push({titre:rubrique, contenu:[]});
+    else active.contenu.push(ligne);
+  }
+  return sections.filter(s=>s.contenu.some(l=>l.trim()))
+    .map(s=>"### "+s.titre+"\n\n"+s.contenu.join("\n").trim()).join("\n\n");
+}
+
+function nettoyerFhr(texte) {
+  const lignes = texte.replace(/\r\n/g, "\n").split("\n");
+  const simple = l => l.trim().replace(/^#{1,6}\s+/, "").replace(/\*\*/g, "").trim();
+  const titre = l => /^#{1,6}\s/.test(l.trim());
+  const out = [];
+  for (let i=0; i<lignes.length; i++) {
+    const l = lignes[i], v = simple(l);
+    if (/^(?:Fiche d['’]hospitalisation réglementaire|Version initiale\s*[-–—:]\s*(?:Compte[- ]rendu (?:d['’])?hospitalisation|Contrat d['’]hospitalisation) du \d{1,2}\/\d{1,2}\/\d{2,4}|Unité\s*:?)$/i.test(v)) continue;
+    if (/^Sortie\s*:?$/i.test(v)) {
+      let j=i+1;
+      while (j<lignes.length && !lignes[j].trim()) j++;
+      if (j<lignes.length && /^\d{1,2}\/\d{1,2}\/\d{2,4}(?:\s+\d{1,2}[:h]\d{2})?$/.test(simple(lignes[j]))) {
+        out.push("Sortie "+simple(lignes[j]));
+        i=j;
+        continue;
+      }
+    }
+    if (/^(Entrée|Sortie)\s*:?\s+\d{1,2}\/\d{1,2}\/\d{2,4}$/i.test(v)) {
+      out.push(v);
+      continue;
+    }
+    const destination = /^Destination du patient à la sortie\s*:?$/i.test(v);
+    if (!destination && !/^Prescription de sortie\s*:?$/i.test(v)) {
+      out.push(l);
+      continue;
+    }
+    const reste = [];
+    while (i+1<lignes.length && !titre(lignes[i+1])) {
+      const row = lignes[++i], val = simple(row);
+      if (destination) {
+        if (/^(?:Transfert\s*\/\s*mutation|Intra[- ]hospitalier|Site extérieur\s*:?\s*(?:non|☐|\[ \])?)$/i.test(val)) continue;
+      } else if (/^(?:(?:Traitement habituel|TTT|Ordonnance)\s*:?\s*(?:aucun[e]?|néant|TTT|les)?\s*\.?|(?:aucun[e]?|néant|les)\s*\.?)$/i.test(val) && val) continue;
+      reste.push(row);
+    }
+    if (reste.some(x=>x.trim())) out.push(l,...reste);
+  }
+  return out.join("\n").replace(/\n{3,}/g,"\n\n").trim();
+}
+
 class PdfMdPlugin extends Plugin {
+  pageIndex(leaf) {
+    const root = leaf?.view?.containerEl;
+    if (!root) return 0;
+    const frame = root.getBoundingClientRect();
+    let best = 0, index = 0;
+    for (const page of root.querySelectorAll(".page[data-page-number]")) {
+      const r = page.getBoundingClientRect();
+      const visible = Math.min(r.bottom,frame.bottom)-Math.max(r.top,frame.top);
+      if (visible > best) { best = visible; index = Number(page.dataset.pageNumber)-1; }
+    }
+    return index;
+  }
+  mask(file,leaf) {
+    if (!(file instanceof TFile) || file.extension.toLowerCase() !== "pdf") return;
+    const editor = new MaskEditor(this.app);
+    editor.file = file;
+    editor.index = this.pageIndex(leaf);
+    editor.open();
+  }
+  async rotate(leaf,delta) {
+    const file = leaf.view.file;
+    if (!file || this.convertingPaths.has(file.path)) return;
+    const path = file.path, index = this.pageIndex(leaf), vault = this.app.vault;
+    this.convertingPaths.add(path);
+    try {
+      const {PDFDocument,degrees} = getRotationLibrary();
+      const original = new Uint8Array(await vault.readBinary(file));
+      const pdf = await PDFDocument.load(original,{updateMetadata:false});
+      const page = pdf.getPage(index);
+      const angle = (page.getRotation().angle+delta+360)%360;
+      page.setRotation(degrees(angle));
+      const bytes = await pdf.save({updateFieldAppearances:false});
+      const check = await PDFDocument.load(bytes,{updateMetadata:false});
+      if (check.getPage(index).getRotation().angle!==angle) throw Error("Rotation invalide");
+      const same = (a,b)=>a.length===b.length && a.every((v,i)=>v===b[i]);
+      const current = new Uint8Array(await vault.readBinary(file));
+      if(file.path!==path || !same(original,current)) throw Error("PDF modifié entre-temps");
+      await vault.modifyBinary(file,bytes.slice().buffer);
+      if(!same(bytes,new Uint8Array(await vault.readBinary(file)))) throw Error("Écriture à vérifier");
+      new Notice("Rotation enregistrée · Page "+(index+1));
+    } catch(e) { new Notice("Rotation — "+e.message); }
+    finally { this.convertingPaths.delete(path); }
+  }
   onload() {
     this.convertingPaths = new Set();
 
@@ -729,6 +1689,7 @@ class PdfMdPlugin extends Plugin {
   }
 
   onunload() {
+    document.querySelectorAll(".oh-mask-btn,.oh-rotate-btn").forEach(el=>el.remove());
     document.querySelectorAll("." + CLS + ", ." + CLS_FHR).forEach((el) => el.remove());
   }
 
@@ -769,6 +1730,23 @@ class PdfMdPlugin extends Plugin {
 
     const actionsEl = container.querySelector(".view-header .view-actions");
     if (!actionsEl) return;
+    if (!actionsEl.querySelector(".oh-mask-btn")) {
+      const btn = document.createElement("a");
+      btn.className = "clickable-icon view-action oh-mask-btn";
+      btn.textContent = "Masquer";
+      btn.title = "Masquer une zone";
+      btn.onclick = e=>{ e.stopPropagation(); this.mask(leaf.view.file,leaf); };
+      const rotation = (delta,icon,label) => {
+        const a = document.createElement("a");
+        a.className = "clickable-icon view-action oh-rotate-btn";
+        setIcon(a,icon);
+        a.title = label;
+        a.setAttribute("aria-label",label);
+        a.onclick = e=>{ e.stopPropagation(); this.rotate(leaf,delta); };
+        return a;
+      };
+      actionsEl.prepend(btn,rotation(-90,"rotate-ccw","Tourner la page à gauche"),rotation(90,"rotate-cw","Tourner la page à droite"));
+    }
 
     if (!actionsEl.querySelector("." + CLS_FHR)) {
       const fhrBtn = document.createElement("a");
@@ -848,15 +1826,7 @@ class PdfMdPlugin extends Plugin {
       const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) });
       pdfDoc = await loadingTask.promise;
 
-      const pagesData = [];
-      for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
-        const page = await pdfDoc.getPage(pageNum);
-        const textContent = await page.getTextContent();
-        pagesData.push({
-          items: textContent.items || [],
-          styles: textContent.styles || {},
-        });
-      }
+      const pagesData = await readPdfPages(pdfDoc);
 
       const { markdown, charCount } = convertPagesToMarkdown(pagesData, settings);
       if (charCount < 10 || !markdown) {
@@ -875,7 +1845,16 @@ class PdfMdPlugin extends Plugin {
           new Notice("Note SCRIPT introuvable dans le coffre : PDF conservé.", 5000);
           return;
         }
-        bodyMarkdown = eff.effacer(markdown, termes).texte;
+        const special = formatSpecial(pagesData,markdown);
+        if (special) {
+          bodyMarkdown = eff.effacer(special, termes, {sansTitres:true}).texte;
+        } else {
+          bodyMarkdown = nettoyerUrgences(nettoyerFhr(eff.effacer(markdown, termes).texte),pagesData);
+        }
+        if (!bodyMarkdown.trim()) {
+          new Notice("Aucun contenu après nettoyage. PDF conservé.");
+          return;
+        }
       }
 
       const header = !fhr && settings.embedPdfLink ? `![[${pdfFile.path}]]\n\n` : "";
@@ -914,7 +1893,8 @@ class PdfMdPlugin extends Plugin {
         } else {
           await this.app.vault.trash(pdfFile, false);
         }
-        new Notice(`FHR créée : ${createdFile.path}`, 4000);
+        const type = bodyMarkdown.match(/^#{1,3} (Pathologie|Consultation|Compte rendu d’hospitalisation|(?:SCANNER|RADIOGRAPHIE|ECHOGRAPHIE|ÉCHOGRAPHIE|IRM|DOPPLER|MAMMOGRAPHIE|SÉNOLOGIE|SENOLOGIE)[^\n]*)\s*$/im)?.[1];
+        new Notice(type ? "FHR · "+type+" · "+createdFile.path : "FHR créée : "+createdFile.path, 4000);
       } else {
         new Notice(`Note créée : ${createdFile.path}`, 4000);
         if (settings.openAfterConvert && createdFile instanceof TFile) {
@@ -975,6 +1955,12 @@ class PdfMdPlugin extends Plugin {
 }
 
 PdfMdPlugin._test = {
+  nettoyerFhr,
+  nettoyerUrgences,
+  formatSpecial,
+  courrierMontpied,
+  imagerieRiom,
+  baisserCasseSiMajuscules,
   convertPagesToMarkdown,
   groupItemsIntoLines,
   buildLineContent,

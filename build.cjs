@@ -24,6 +24,16 @@ const STYLES = ["copier", "examens", "tableaux", "cellules-fusionnees", "details
 const src = (file) => fs.readFileSync(path.join(__dirname, "src", file), "utf8").replace(/\r\n/g, "\n");
 
 let js = "// Outils hospit : fichier généré par build.cjs à partir de src/, ne pas le modifier directement\n\n";
+js += `let rotationLibrary;
+function getRotationLibrary(){
+  if(rotationLibrary) return rotationLibrary;
+  const exports = {}, module = {exports};
+  /* ${src("pdf-lib.LICENSE.txt")} */
+  ${src("pdf-lib.min.js").split("//# sourceMappingURL=")[0]}
+  return rotationLibrary = exports;
+}
+`;
+js += src("ocr-data.js");
 for (const [name, label] of MODULES) {
   js += `// ===== ${label} (src/${name}.js) =====\n`;
   js += `const module_${name} = (function () {\n  const module = { exports: {} };\n${src(name + ".js")}\n  return module.exports;\n})();\n\n`;

@@ -1,3 +1,11 @@
+.oh-mask-btn.view-action { width:auto; padding:0 6px; font-size:var(--font-ui-small); }
+.modal.oh-mask { width:95vw; max-width:95vw; height:94vh; max-height:94vh; }
+.oh-mask .modal-content { display:flex; flex-direction:column; gap:10px; min-height:0; }
+.oh-mask .modal-content > div:first-child { display:flex; gap:6px; align-items:center; flex-wrap:wrap; padding-right:24px; }
+.oh-mask .oh-sheet { overflow:auto; flex:1; min-height:0; background:var(--background-secondary); }
+.oh-sheet > div { position:relative; margin:auto; }
+.oh-sheet canvas { width:100%; display:block; touch-action:none; cursor:crosshair; }
+.oh-sheet > div > div { position:absolute; pointer-events:none; background:black; }
 .outils-pdfmd.is-converting,
 .outils-fhr.is-converting {
   opacity: 0.5;
