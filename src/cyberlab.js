@@ -375,6 +375,7 @@ function normaliserValeur(val, labelFinal) {
   const n = norm(val);
   if (/^\(?\s*non\s*applicable\s*\)?(?:\s*[▲▼*])?$/.test(n)) return "";
   if (/^\(?\s*en\s*cours\b/.test(n)) return "⏳";
+  if (/^\(?\s*demandee?s?\s*\)?(?:\s*[▲▼*])?$/.test(n)) return "⏳";
   if (labelFinal === "ECBU" && /^urines?\s*-\s*tube\s*borate\b/.test(n)) return "⏳";
   if (labelFinal === "Hémocultures" && /^hemocultures?\s*-\s*ponction\b/.test(n)) return "⏳";
   if (/^traitement\s*:?$/.test(norm(labelFinal)) && /pas de\s+(?:tt|traitement)\s+anticoagulant/.test(n)) return "";
@@ -404,18 +405,9 @@ function extractResultCell(td) {
   if (!val) return "";
 
   let flag = "";
-  if (valueTd) {
-    if (valueTd.classList.contains("highflag")) flag = "▲";
-    else if (valueTd.classList.contains("lowflag")) flag = "▼";
-    else if (valueTd.classList.contains("unknownflag")) flag = "*";
-  }
-  if (!flag) {
-    if (td.querySelector(".fa-long-arrow-alt-up, .observation.high")) flag = "▲";
-    else if (td.querySelector(".fa-long-arrow-alt-down, .observation.low")) flag = "▼";
-    else if (td.querySelector(".fa-asterisk")) flag = "*";
-  }
+  if (valueTd && valueTd.classList.contains("unknownflag")) flag = "*";
+  else if (td.querySelector(".fa-asterisk")) flag = "*";
 
-  // Drapeau placé après la valeur pour rester compatible avec la coloration de src/couleurs.js
   return flag ? `${val} ${flag}` : val;
 }
 
@@ -660,12 +652,18 @@ function noteNameFor(data) {
   return `CyberLab ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}h${pad(now.getMinutes())}`;
 }
 
-function formatMarkdown(data) {
+function formaterDateEntete(date, anneeCourante = new Date().getFullYear()) {
+  const m = String(date || "").match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (!m) return date || "Date inconnue";
+  return Number(m[3]) === anneeCourante ? `${m[1]}/${m[2]}` : `${m[1]}/${m[2]}/${m[3].slice(-2)}`;
+}
+
+function formatMarkdown(data, anneeCourante) {
   if (!data.orders.length || !data.observations.length) return "";
   const headers = [
     "Examen",
     "Unité",
-    ...data.orders.map((o) => o.label),
+    ...data.orders.map((o) => (o.date ? formaterDateEntete(o.date, anneeCourante) : o.label)),
   ];
   const sep = headers.map(() => "---");
   const lines = [
@@ -855,6 +853,7 @@ CyberLabPlugin._test = {
   emojiPour,
   harmoniserLibelle,
   arrondirSiDeuxChiffres,
+  formaterDateEntete,
 };
 
 module.exports = CyberLabPlugin;

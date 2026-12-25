@@ -5,7 +5,8 @@ const { Modal, Notice, Plugin, TFile } = require("obsidian");
 // puis réencodés à neuf (aucune métadonnée EXIF/XMP/commentaire conservée).
 
 const EXTENSIONS_IMAGE = new Set(["png", "jpg", "jpeg", "webp"]);
-const CLS_BTN = "oh-img-mask-btn";
+const CLS_MASK_BTN = "oh-img-mask-btn";
+const CLS_CROP_BTN = "oh-img-crop-btn";
 
 function mimePour(ext) {
   const e = String(ext || "").toLowerCase();
@@ -124,11 +125,11 @@ async function rendreImageModifiee(decoded, mime, boxes, crop) {
 }
 
 class ImageMaskEditor extends Modal {
-  constructor(app, file, leaf) {
+  constructor(app, file, leaf, initialMode = "mask") {
     super(app);
     this.file = file;
     this.leaf = leaf || null;
-    this.mode = "mask";
+    this.mode = initialMode === "crop" ? "crop" : "mask";
     this.boxes = [];
     this.crop = null;
     this.saving = false;
@@ -295,7 +296,7 @@ class ImageMaskEditor extends Modal {
       update();
     };
 
-    setMode("mask");
+    setMode(this.mode);
     update();
   }
 
@@ -374,9 +375,15 @@ class ImageMaskPlugin extends Plugin {
         if (!estImageSupportee(file)) return;
         menu.addItem((item) => {
           item
-            .setTitle("Rogner / Masquer définitivement")
+            .setTitle("Rogner l'image")
             .setIcon("crop")
-            .onClick(() => new ImageMaskEditor(this.app, file).open());
+            .onClick(() => new ImageMaskEditor(this.app, file, null, "crop").open());
+        });
+        menu.addItem((item) => {
+          item
+            .setTitle("Masquer définitivement")
+            .setIcon("square")
+            .onClick(() => new ImageMaskEditor(this.app, file, null, "mask").open());
         });
       })
     );
@@ -389,7 +396,7 @@ class ImageMaskPlugin extends Plugin {
   }
 
   onunload() {
-    document.querySelectorAll("." + CLS_BTN).forEach((el) => el.remove());
+    document.querySelectorAll(`.${CLS_MASK_BTN}, .${CLS_CROP_BTN}`).forEach((el) => el.remove());
   }
 
   getActiveImageLeaf() {
@@ -422,18 +429,33 @@ class ImageMaskPlugin extends Plugin {
     if (!container) return;
 
     const actionsEl = container.querySelector(".view-header .view-actions");
-    if (!actionsEl || actionsEl.querySelector("." + CLS_BTN)) return;
+    if (!actionsEl) return;
 
-    const btn = document.createElement("a");
-    btn.className = `clickable-icon view-action oh-mask-btn ${CLS_BTN}`;
-    btn.textContent = "Rogner / Masquer";
-    btn.title = "Rogner ou masquer définitivement avec des carrés noirs";
-    btn.setAttribute("aria-label", btn.title);
-    btn.onclick = (e) => {
-      e.stopPropagation();
-      new ImageMaskEditor(this.app, leaf.view.file, leaf).open();
-    };
-    actionsEl.prepend(btn);
+    if (!actionsEl.querySelector("." + CLS_MASK_BTN)) {
+      const maskBtn = document.createElement("a");
+      maskBtn.className = `clickable-icon view-action oh-mask-btn ${CLS_MASK_BTN}`;
+      maskBtn.textContent = "Masquer";
+      maskBtn.title = "Masquer définitivement avec des carrés noirs";
+      maskBtn.setAttribute("aria-label", maskBtn.title);
+      maskBtn.onclick = (e) => {
+        e.stopPropagation();
+        new ImageMaskEditor(this.app, leaf.view.file, leaf, "mask").open();
+      };
+      actionsEl.prepend(maskBtn);
+    }
+
+    if (!actionsEl.querySelector("." + CLS_CROP_BTN)) {
+      const cropBtn = document.createElement("a");
+      cropBtn.className = `clickable-icon view-action oh-mask-btn ${CLS_CROP_BTN}`;
+      cropBtn.textContent = "Rogner";
+      cropBtn.title = "Rogner l'image définitivement (masque en noir autour du cadre)";
+      cropBtn.setAttribute("aria-label", cropBtn.title);
+      cropBtn.onclick = (e) => {
+        e.stopPropagation();
+        new ImageMaskEditor(this.app, leaf.view.file, leaf, "crop").open();
+      };
+      actionsEl.prepend(cropBtn);
+    }
   }
 }
 

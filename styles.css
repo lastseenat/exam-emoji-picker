@@ -717,7 +717,7 @@ td.bio-haut {
   position: absolute;
   pointer-events: none;
   border: 2px solid var(--interactive-accent);
-  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 0 0 9999px #000;
   z-index: 3;
 }
 
@@ -733,6 +733,6 @@ td.bio-haut {
 
 .oh-img-draft.is-crop {
   border: 2px dashed var(--interactive-accent);
-  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 0 0 9999px #000;
 }
 
