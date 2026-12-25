@@ -4834,8 +4834,16 @@ function bornes(n, sexe) {
   return [min, max];
 }
 
-// Valeur d'une case : « bas », « haut » ou "" ; « <1.1 » et « >90 » comptent comme des bornes, pas des valeurs exactes
+// Valeur d'une case : « bas », « haut » ou "" ; un marqueur du labo (▲ / ▼) prime sur les normes enregistrées
+function drapeauLabo(texte) {
+  const t = texte || "";
+  if (t.includes("▲")) return "haut";
+  if (t.includes("▼")) return "bas";
+  return "";
+}
 function niveau(texte, min, max) {
+  const flag = drapeauLabo(texte);
+  if (flag) return flag;
   const m = (texte || "").trim().match(/^([<>≤≥])?\s*(-?\d+(?:[.,]\d+)?)/);
   if (!m) return "";
   const v = +m[2].replace(",", ".");
@@ -4966,7 +4974,10 @@ module.exports = class CouleursPlugin extends Plugin {
       const ok = n && !(unite && n.unite && cleUnite(unite) !== cleUnite(n.unite));
       const [min, max] = ok ? bornes(n, sexe) : [null, null];
       cells.forEach((c, j) => {
-        const v = j <= i || (unitCol >= 0 && j === i + (unitCol - ex)) ? "" : ok ? niveau(c.textContent, min, max) : micro && positif(c.textContent) ? "haut" : "";
+        let v = "";
+        if (j > i && !(unitCol >= 0 && j === i + (unitCol - ex))) {
+          v = drapeauLabo(c.textContent) || (ok ? niveau(c.textContent, min, max) : micro && positif(c.textContent) ? "haut" : "");
+        }
         c.classList.toggle("bio-bas", v === "bas");
         c.classList.toggle("bio-haut", v === "haut");
       });
@@ -8628,8 +8639,171 @@ const STATUTS_AUTORISES = new Map([
   ["en cours", "en cours"],
 ]);
 
-const IONO_RE = /^(sodium|potassium|chlore|co2 total|bicarbonates?|hco3|reserve alcaline|trou anionique|calcium|phosphore|magnesium|uree|creatinine|formule ckd\s*-?\s*epi|dfg|interpretation irc|osmolarite)/;
+const IONO_RE = /^(sodium|potassium|chlore|co2 total|bicarbonates?|hco3|reserve alcaline|trou anionique|calcium|phosphore|magnesium|uree|creatinine|formule ckd\s*-?\s*epi|commentaire ckd\s*-?\s*epi|dfg|interpretation irc|osmolarite)/;
 const GDS_RE = /^(ph|paco2|pao2|pco2|po2|sao2|lactates?)\b/;
+
+// Correspondance entre libellés CyberLab (normalisés) et noms utilisés dans les fiches W / Modèle hospit / Normes biologiques
+const ALIAS_LIBELLES = new Map([
+  // Hématologie / coagulation
+  ["globules blancs", "GB"],
+  ["leucocytes", "GB"],
+  ["globules rouges", "GR"],
+  ["hematies", "GR"],
+  ["hemoglobine", "Hb"],
+  ["hematocrite", "Hématocrite"],
+  ["volume globulaire moyen", "VGM"],
+  ["t.g.m.h.", "TCMH"],
+  ["t.c.m.h.", "TCMH"],
+  ["tgmh", "TCMH"],
+  ["tcmh", "TCMH"],
+  ["c.c.m.h.", "CCMH"],
+  ["ccmh", "CCMH"],
+  ["plaquettes", "Plaquettes"],
+  ["taux de prothrombine", "TP"],
+  ["inr", "INR"],
+  ["tca ratio patient / temoin", "TCA"],
+  ["tca ratio", "TCA"],
+  ["taux de fibrinogene", "Fibrinogène"],
+  ["fibrinogene", "Fibrinogène"],
+  ["d-dimeres", "D-dimères"],
+  ["d dimeres", "D-dimères"],
+  ["facteur ii", "Facteur II"],
+  ["facteur v", "Facteur V"],
+  ["facteur vii", "Facteur VII"],
+  ["facteur x", "Facteur X"],
+  // Ionogramme / rénal
+  ["sodium", "Na"],
+  ["potassium", "K"],
+  ["chlore", "Chlore"],
+  ["co2 total", "CO2 total"],
+  ["bicarbonates", "Bicarbonates"],
+  ["reserve alcaline", "Bicarbonates"],
+  ["trou anionique", "Trou anionique"],
+  ["calcium", "Calcium"],
+  ["calcium ionise", "Calcium ionisé"],
+  ["phosphore", "Phosphore"],
+  ["phosphatemie", "Phosphore"],
+  ["phosphoremie", "Phosphore"],
+  ["magnesium", "Mg"],
+  ["uree", "Urée"],
+  ["creatinine", "Créatinine"],
+  ["formule ckdepi", "DFG"],
+  ["formule ckd-epi", "DFG"],
+  ["dfg ckdepi", "DFG"],
+  ["dfg ckd-epi", "DFG"],
+  ["osmolarite calculee", "Osmolarité calculée"],
+  ["osmolalite", "Osmolalité"],
+  // Biochimie
+  ["proteines", "Protéines"],
+  ["proteines totales", "Protéines"],
+  ["protidemie", "Protéines"],
+  ["albumine", "Albumine"],
+  ["albuminemie", "Albumine"],
+  ["prealbumine", "Préalbumine"],
+  ["bilirubine totale", "Bilirubine"],
+  ["asat", "ASAT"],
+  ["tgo", "ASAT"],
+  ["alat", "ALAT"],
+  ["tgp", "ALAT"],
+  ["gamma gt", "GGT"],
+  ["gamma-gt", "GGT"],
+  ["ggt", "GGT"],
+  ["phosphatases alcalines", "PAL"],
+  ["pal", "PAL"],
+  ["lipase", "Lipase"],
+  ["lipasemie", "Lipase"],
+  ["proteine c reactive", "CRP"],
+  ["c reactive protein", "CRP"],
+  ["crp", "CRP"],
+  ["procalcitonine", "PCT"],
+  ["pct", "PCT"],
+  ["creatine kinase", "CPK"],
+  ["cpk", "CPK"],
+  ["lactate deshydrogenase", "LDH"],
+  ["ldh", "LDH"],
+  ["ferritine", "Ferritine"],
+  ["ferritinemie", "Ferritine"],
+  ["fer serique", "Fer"],
+  ["fer", "Fer"],
+  ["transferrine", "Transferrine"],
+  ["coefficient de saturation de la transferrine", "CST"],
+  ["coefficient de saturation", "CST"],
+  ["cst", "CST"],
+  ["haptoglobine", "Haptoglobine"],
+  ["acide urique", "Acide urique"],
+  ["uricemie", "Acide urique"],
+  ["vitamine b12", "B12"],
+  ["folates seriques", "B9"],
+  ["folates", "B9"],
+  ["vitamine b9", "B9"],
+  ["25-oh vitamine d", "Vitamine D"],
+  ["vitamine d", "Vitamine D"],
+  ["tsh", "TSH"],
+  ["tsh ultra-sensible", "TSH"],
+  ["tsh us", "TSH"],
+  ["t4 libre", "T4L"],
+  ["t4l", "T4L"],
+  ["t3 libre", "T3L"],
+  ["t3l", "T3L"],
+  ["troponine ic", "Troponine Ic"],
+  ["troponine i", "Troponine Ic"],
+  ["nt-probnp", "NT-proBNP"],
+  ["nt pro bnp", "NT-proBNP"],
+  ["bnp", "BNP"],
+  ["hba1c", "HbA1c"],
+  ["hemoglobine glyquee", "HbA1c"],
+  ["cholesterol total", "Cholestérol total"],
+  ["cholesterol hdl", "HDL"],
+  ["cholesterol ldl", "LDL"],
+  ["triglycerides", "Triglycérides"],
+  // Gaz du sang
+  ["ph", "pH"],
+  ["pco2", "PaCO2"],
+  ["paco2", "PaCO2"],
+  ["po2", "PaO2"],
+  ["pao2", "PaO2"],
+  ["sao2", "SaO2"],
+  ["hco3", "HCO3"],
+  ["lactate", "Lactates"],
+  ["lactates", "Lactates"],
+  // Bactériologie
+  ["urines - tube borate", "ECBU"],
+  ["hemoculture", "Hémocultures"],
+  ["hemocultures", "Hémocultures"],
+]);
+
+const FORMULE_COURT = new Map([
+  ["polynucleaires neutrophiles", "PNN"],
+  ["polynucleaires eosinophiles", "Éosinophiles"],
+  ["polynucleaires basophiles", "Basophiles"],
+  ["lymphocytes", "Lymphocytes"],
+  ["monocytes", "Monocytes"],
+  ["reticulocytes", "Réticulocytes"],
+]);
+
+function harmoniserLibelle(label, unit) {
+  const n = norm(label);
+  const u = norm(unit);
+  if (ALIAS_LIBELLES.has(n)) return ALIAS_LIBELLES.get(n);
+
+  const mPar = n.match(/^(.*?)\s*\(([^)]*)\)$/);
+  const base = mPar ? mPar[1].trim() : n;
+  const par = mPar ? mPar[2].trim() : "";
+
+  if (FORMULE_COURT.has(base)) {
+    const court = FORMULE_COURT.get(base);
+    if (u === "%" || par === "%") return `${court} (%)`;
+    if (u === "giga/l" || u === "g/l" || par === "g/l" || par === "giga/l") return court;
+    return label;
+  }
+
+  if (base === "glucose" || base === "glycemie") {
+    if (u === "mmol/l" || par === "mmol/l") return "Glycémie (mmol/L)";
+    return "Glycémie";
+  }
+
+  return label;
+}
 
 function norm(s) {
   return String(s || "")
@@ -8950,7 +9124,7 @@ function parseCyberLabHtml(raw, opts = {}) {
     observations.push({
       discipline: currentDiscipline.split(" - ")[0].trim(),
       section: currentSection,
-      label,
+      label: harmoniserLibelle(label, unit),
       unit,
       values,
       emoji: emojiPour(currentDiscipline, label),
@@ -9188,6 +9362,7 @@ CyberLabPlugin._test = {
   noteNameFor,
   companionFilesDir,
   emojiPour,
+  harmoniserLibelle,
 };
 
 module.exports = CyberLabPlugin;
@@ -9195,8 +9370,464 @@ module.exports = CyberLabPlugin;
   return module.exports;
 })();
 
+// ===== Images : rognage et masquage définitif par carrés noirs (réencodage sans métadonnées) (src/imagemask.js) =====
+const module_imagemask = (function () {
+  const module = { exports: {} };
+const { Modal, Notice, Plugin, TFile } = require("obsidian");
+
+// Rogne et masque définitivement une image (PNG, JPEG, WebP) :
+// les carrés noirs et le rognage sont brûlés directement dans les pixels d'un canvas
+// puis réencodés à neuf (aucune métadonnée EXIF/XMP/commentaire conservée).
+
+const EXTENSIONS_IMAGE = new Set(["png", "jpg", "jpeg", "webp"]);
+const CLS_BTN = "oh-img-mask-btn";
+
+function mimePour(ext) {
+  const e = String(ext || "").toLowerCase();
+  if (e === "png") return "image/png";
+  if (e === "webp") return "image/webp";
+  return "image/jpeg";
+}
+
+function estImageSupportee(file) {
+  return file instanceof TFile && EXTENSIONS_IMAGE.has(String(file.extension || "").toLowerCase());
+}
+
+function memeOctets(a, b) {
+  if (!a || !b || a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function rectPixels(box, width, height) {
+  const [x1, y1, x2, y2] = box;
+  const l = Math.max(0, Math.floor(Math.min(x1, x2) * width));
+  const t = Math.max(0, Math.floor(Math.min(y1, y2) * height));
+  const r = Math.min(width, Math.ceil(Math.max(x1, x2) * width));
+  const b = Math.min(height, Math.ceil(Math.max(y1, y2) * height));
+  return { x: l, y: t, w: Math.max(1, r - l), h: Math.max(1, b - t) };
+}
+
+async function decoderImage(bytes, mime) {
+  const blob = new Blob([bytes], { type: mime });
+  if (typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(blob, { imageOrientation: "from-image" });
+      return {
+        source: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        dispose: () => bitmap.close?.(),
+      };
+    } catch {
+      // Repli sur Image HTML si imageOrientation n'est pas supporté
+    }
+  }
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Image illisible"));
+      el.src = url;
+    });
+    return {
+      source: img,
+      width: img.naturalWidth,
+      height: img.naturalHeight,
+      dispose: () => URL.revokeObjectURL(url),
+    };
+  } catch (err) {
+    URL.revokeObjectURL(url);
+    throw err;
+  }
+}
+
+function canvasEnOctets(canvas, mime) {
+  const quality = mime === "image/png" ? undefined : 0.92;
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      async (blob) => {
+        if (!blob) return reject(new Error("Échec de l'encodage image"));
+        try {
+          resolve(new Uint8Array(await blob.arrayBuffer()));
+        } catch (err) {
+          reject(err);
+        }
+      },
+      mime,
+      quality
+    );
+  });
+}
+
+async function rendreImageModifiee(decoded, mime, boxes, crop) {
+  const w = decoded.width;
+  const h = decoded.height;
+  const isPng = mime === "image/png";
+
+  // Étape 1 : dessiner l'image complète et brûler les carrés noirs opaques directement dans les pixels
+  const work = document.createElement("canvas");
+  work.width = w;
+  work.height = h;
+  const wctx = work.getContext("2d", { alpha: isPng });
+  if (!isPng) {
+    wctx.fillStyle = "#ffffff";
+    wctx.fillRect(0, 0, w, h);
+  }
+  wctx.drawImage(decoded.source, 0, 0, w, h);
+  wctx.globalCompositeOperation = "source-over";
+  wctx.globalAlpha = 1;
+  wctx.fillStyle = "#000000";
+  for (const box of boxes) {
+    const r = rectPixels(box, w, h);
+    wctx.fillRect(r.x, r.y, r.w, r.h);
+  }
+
+  // Étape 2 : ne conserver que la zone rognée dans un canvas neuf (pixels hors cadre supprimés)
+  const region = crop ? rectPixels(crop, w, h) : { x: 0, y: 0, w, h };
+  const out = document.createElement("canvas");
+  out.width = region.w;
+  out.height = region.h;
+  const octx = out.getContext("2d", { alpha: isPng });
+  octx.drawImage(work, region.x, region.y, region.w, region.h, 0, 0, region.w, region.h);
+
+  const bytes = await canvasEnOctets(out, mime);
+  return { bytes, width: region.w, height: region.h };
+}
+
+class ImageMaskEditor extends Modal {
+  constructor(app, file, leaf) {
+    super(app);
+    this.file = file;
+    this.leaf = leaf || null;
+    this.mode = "mask";
+    this.boxes = [];
+    this.crop = null;
+    this.saving = false;
+    this.closed = false;
+  }
+
+  async onOpen() {
+    this.modalEl.classList.add("oh-mask");
+    const root = this.contentEl;
+    this.bar = root.createDiv({ cls: "oh-img-bar" });
+    this.status = root.createDiv({ cls: "oh-img-status" });
+    this.frame = root.createDiv({ cls: "oh-sheet oh-img-sheet" });
+    this.status.textContent = "Chargement…";
+
+    try {
+      this.path = this.file.path;
+      this.mime = mimePour(this.file.extension);
+      this.original = new Uint8Array(await this.app.vault.readBinary(this.file));
+      this.decoded = await decoderImage(this.original, this.mime);
+      if (this.closed) {
+        this.decoded.dispose();
+        this.decoded = null;
+        return;
+      }
+      this.buildUi();
+    } catch (err) {
+      this.error(err);
+    }
+  }
+
+  onClose() {
+    this.closed = true;
+    this.decoded?.dispose();
+    this.decoded = null;
+    this.contentEl.empty();
+  }
+
+  error(err) {
+    if (!this.closed) this.status.textContent = "Erreur image — " + (err?.message || err);
+  }
+
+  buildUi() {
+    this.bar.empty();
+    this.frame.empty();
+
+    const maskEls = [];
+    const stage = this.frame.createDiv({ cls: "oh-img-stage" });
+    const canvas = document.createElement("canvas");
+    canvas.width = this.decoded.width;
+    canvas.height = this.decoded.height;
+    const ctx = canvas.getContext("2d", { alpha: this.mime === "image/png" });
+    ctx.drawImage(this.decoded.source, 0, 0, canvas.width, canvas.height);
+    stage.append(canvas);
+
+    const cropOverlay = stage.createDiv({ cls: "oh-img-crop-overlay" });
+    cropOverlay.style.display = "none";
+    const draft = stage.createDiv({ cls: "oh-img-draft" });
+    draft.style.display = "none";
+
+    const placeRect = (el, [x1, y1, x2, y2]) => {
+      el.style.display = "";
+      el.style.left = `${100 * x1}%`;
+      el.style.top = `${100 * y1}%`;
+      el.style.width = `${100 * (x2 - x1)}%`;
+      el.style.height = `${100 * (y2 - y1)}%`;
+    };
+
+    const btn = (text, fn) => {
+      const b = this.bar.createEl("button", { text });
+      b.type = "button";
+      b.onclick = fn;
+      return b;
+    };
+
+    const modeMaskBtn = btn("Masquer (noir)", () => setMode("mask"));
+    const modeCropBtn = btn("Rogner", () => setMode("crop"));
+    const undoBtn = btn("Annuler le dernier carré", () => {
+      if (!this.boxes.length) return;
+      this.boxes.pop();
+      maskEls.pop()?.remove();
+      update();
+    });
+    const resetCropBtn = btn("Réinitialiser le rognage", () => {
+      this.crop = null;
+      cropOverlay.style.display = "none";
+      update();
+    });
+    const saveBtn = btn("Enregistrer", () => this.save());
+    saveBtn.classList.add("mod-cta");
+
+    const setMode = (next) => {
+      this.mode = next;
+      modeMaskBtn.classList.toggle("is-active", next === "mask");
+      modeCropBtn.classList.toggle("is-active", next === "crop");
+      updateStatus();
+    };
+
+    const updateStatus = () => {
+      const dims = this.crop ? rectPixels(this.crop, this.decoded.width, this.decoded.height) : null;
+      const info = dims ? ` · Rognage ${dims.w}×${dims.h} px` : ` · ${this.decoded.width}×${this.decoded.height} px`;
+      const action =
+        this.mode === "crop"
+          ? "Tracez la zone à garder."
+          : "Tracez vos carrés noirs.";
+      this.status.textContent = `${this.file.name}${info} — ${action} Modification définitive à l'enregistrement (métadonnées supprimées).`;
+    };
+
+    const update = () => {
+      undoBtn.disabled = this.saving || !this.boxes.length;
+      resetCropBtn.disabled = this.saving || !this.crop;
+      saveBtn.disabled = this.saving || (!this.boxes.length && !this.crop);
+      updateStatus();
+    };
+
+    let start = null;
+    const point = (e) => {
+      const rect = canvas.getBoundingClientRect();
+      return [
+        Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)),
+        Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)),
+      ];
+    };
+    const boxFrom = (e) => {
+      const [x, y] = point(e);
+      const [a, b] = start;
+      return [Math.min(a, x), Math.min(b, y), Math.max(a, x), Math.max(b, y)];
+    };
+
+    canvas.onpointerdown = (e) => {
+      if (this.saving || !e.isPrimary || e.button !== 0) return;
+      canvas.setPointerCapture(e.pointerId);
+      start = point(e);
+      draft.className = this.mode === "crop" ? "oh-img-draft is-crop" : "oh-img-draft is-mask";
+      draft.style.display = "none";
+    };
+    canvas.onpointermove = (e) => {
+      if (!start || !e.isPrimary) return;
+      placeRect(draft, boxFrom(e));
+    };
+    canvas.onlostpointercapture = () => {
+      start = null;
+      draft.style.display = "none";
+    };
+    canvas.onpointerup = (e) => {
+      if (!start || !e.isPrimary) return;
+      const coords = boxFrom(e);
+      start = null;
+      draft.style.display = "none";
+      const [x1, y1, x2, y2] = coords;
+      // Ignorer un simple clic accidentel (moins de 3 px)
+      const minW = 3 / canvas.width;
+      const minH = 3 / canvas.height;
+      if (x2 - x1 < minW || y2 - y1 < minH) return;
+
+      if (this.mode === "crop") {
+        this.crop = coords;
+        placeRect(cropOverlay, coords);
+      } else {
+        this.boxes.push(coords);
+        const mask = stage.createDiv({ cls: "oh-img-black" });
+        placeRect(mask, coords);
+        maskEls.push(mask);
+      }
+      update();
+    };
+
+    setMode("mask");
+    update();
+  }
+
+  async save() {
+    if (this.saving || (!this.boxes.length && !this.crop) || !this.decoded) return;
+    this.saving = true;
+    this.bar.empty();
+    this.status.textContent = "Application définitive et réencodage…";
+
+    try {
+      const { bytes, width, height } = await rendreImageModifiee(
+        this.decoded,
+        this.mime,
+        this.boxes,
+        this.crop
+      );
+
+      // Relecture immédiate du blob réencodé pour vérifier son intégrité et ses dimensions
+      const check = await decoderImage(bytes, this.mime);
+      try {
+        if (check.width !== width || check.height !== height) {
+          throw new Error("Dimensions inattendues après réencodage");
+        }
+      } finally {
+        check.dispose();
+      }
+
+      const vault = this.app.vault;
+      const current = new Uint8Array(await vault.readBinary(this.file));
+      if (this.closed) return;
+      if (this.file.path !== this.path || !memeOctets(current, this.original)) {
+        throw new Error("Fichier modifié entre-temps. Rouvrez-le.");
+      }
+
+      await vault.modifyBinary(this.file, bytes.buffer);
+      const written = new Uint8Array(await vault.readBinary(this.file));
+      if (!memeOctets(written, bytes)) {
+        throw new Error("Écriture à vérifier sur disque");
+      }
+
+      // Rafraîchir les vues image ouvertes sur ce fichier
+      this.app.workspace.iterateAllLeaves((l) => {
+        if (l.view && l.view.getViewType?.() === "image" && l.view.file?.path === this.path) {
+          l.rebuildView?.();
+        }
+      });
+
+      const details = [
+        this.boxes.length ? `${this.boxes.length} carré(s) noir(s)` : "",
+        this.crop ? `rognée ${width}×${height} px` : "",
+      ].filter(Boolean).join(", ");
+      new Notice(`Image enregistrée définitivement (${details})`, 4000);
+      this.close();
+    } catch (err) {
+      this.saving = false;
+      this.error(err);
+    }
+  }
+}
+
+class ImageMaskPlugin extends Plugin {
+  onload() {
+    this.addCommand({
+      id: "rogner-masquer-image",
+      name: "Image : rogner et masquer définitivement l'image active",
+      checkCallback: (checking) => {
+        const file = this.getActiveImageFile();
+        if (!file) return false;
+        if (!checking) new ImageMaskEditor(this.app, file, this.getActiveImageLeaf()).open();
+        return true;
+      },
+    });
+
+    this.registerEvent(
+      this.app.workspace.on("file-menu", (menu, file) => {
+        if (!estImageSupportee(file)) return;
+        menu.addItem((item) => {
+          item
+            .setTitle("Rogner / Masquer définitivement")
+            .setIcon("crop")
+            .onClick(() => new ImageMaskEditor(this.app, file).open());
+        });
+      })
+    );
+
+    const refresh = () => this.refreshAllImageLeaves();
+    this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => leaf && this.ensureButton(leaf)));
+    this.registerEvent(this.app.workspace.on("layout-change", refresh));
+    this.app.workspace.onLayoutReady(refresh);
+    refresh();
+  }
+
+  onunload() {
+    document.querySelectorAll("." + CLS_BTN).forEach((el) => el.remove());
+  }
+
+  getActiveImageLeaf() {
+    const active = this.app.workspace.activeLeaf;
+    if (active && active.view && active.view.getViewType?.() === "image" && estImageSupportee(active.view.file)) {
+      return active;
+    }
+    return null;
+  }
+
+  getActiveImageFile() {
+    const leaf = this.getActiveImageLeaf();
+    if (leaf) return leaf.view.file;
+    const file = this.app.workspace.getActiveFile();
+    return estImageSupportee(file) ? file : null;
+  }
+
+  refreshAllImageLeaves() {
+    this.app.workspace.iterateAllLeaves((leaf) => this.ensureButton(leaf));
+  }
+
+  ensureButton(leaf) {
+    if (!leaf || !leaf.view || leaf.view.getViewType?.() !== "image") return;
+    if (!estImageSupportee(leaf.view.file)) return;
+
+    const container =
+      leaf.view.containerEl?.closest(".workspace-leaf-content") ||
+      leaf.containerEl ||
+      leaf.view.containerEl?.closest(".workspace-leaf");
+    if (!container) return;
+
+    const actionsEl = container.querySelector(".view-header .view-actions");
+    if (!actionsEl || actionsEl.querySelector("." + CLS_BTN)) return;
+
+    const btn = document.createElement("a");
+    btn.className = `clickable-icon view-action oh-mask-btn ${CLS_BTN}`;
+    btn.textContent = "Rogner / Masquer";
+    btn.title = "Rogner ou masquer définitivement avec des carrés noirs";
+    btn.setAttribute("aria-label", btn.title);
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      new ImageMaskEditor(this.app, leaf.view.file, leaf).open();
+    };
+    actionsEl.prepend(btn);
+  }
+}
+
+ImageMaskPlugin._test = {
+  mimePour,
+  estImageSupportee,
+  memeOctets,
+  rectPixels,
+  decoderImage,
+  rendreImageModifiee,
+};
+
+module.exports = ImageMaskPlugin;
+
+  return module.exports;
+})();
+
 // ===== Plugin principal (src/principal.js) =====
-const MODULES = { copier: module_copier, examens: module_examens, tableaux: module_tableaux, filtres: module_filtres, replier: module_replier, pastilles: module_pastilles, couleurs: module_couleurs, cremojis: module_cremojis, tricr: module_tricr, titres: module_titres, lu: module_lu, effaceur: module_effaceur, pdfmd: module_pdfmd, videraclasser: module_videraclasser, cyberlab: module_cyberlab };
+const MODULES = { copier: module_copier, examens: module_examens, tableaux: module_tableaux, filtres: module_filtres, replier: module_replier, pastilles: module_pastilles, couleurs: module_couleurs, cremojis: module_cremojis, tricr: module_tricr, titres: module_titres, lu: module_lu, effaceur: module_effaceur, pdfmd: module_pdfmd, videraclasser: module_videraclasser, cyberlab: module_cyberlab, imagemask: module_imagemask };
 
 const { Modal, Notice, Plugin, apiVersion } = require("obsidian");
 

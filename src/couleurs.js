@@ -126,8 +126,16 @@ function bornes(n, sexe) {
   return [min, max];
 }
 
-// Valeur d'une case : « bas », « haut » ou "" ; « <1.1 » et « >90 » comptent comme des bornes, pas des valeurs exactes
+// Valeur d'une case : « bas », « haut » ou "" ; un marqueur du labo (▲ / ▼) prime sur les normes enregistrées
+function drapeauLabo(texte) {
+  const t = texte || "";
+  if (t.includes("▲")) return "haut";
+  if (t.includes("▼")) return "bas";
+  return "";
+}
 function niveau(texte, min, max) {
+  const flag = drapeauLabo(texte);
+  if (flag) return flag;
   const m = (texte || "").trim().match(/^([<>≤≥])?\s*(-?\d+(?:[.,]\d+)?)/);
   if (!m) return "";
   const v = +m[2].replace(",", ".");
@@ -258,7 +266,10 @@ module.exports = class CouleursPlugin extends Plugin {
       const ok = n && !(unite && n.unite && cleUnite(unite) !== cleUnite(n.unite));
       const [min, max] = ok ? bornes(n, sexe) : [null, null];
       cells.forEach((c, j) => {
-        const v = j <= i || (unitCol >= 0 && j === i + (unitCol - ex)) ? "" : ok ? niveau(c.textContent, min, max) : micro && positif(c.textContent) ? "haut" : "";
+        let v = "";
+        if (j > i && !(unitCol >= 0 && j === i + (unitCol - ex))) {
+          v = drapeauLabo(c.textContent) || (ok ? niveau(c.textContent, min, max) : micro && positif(c.textContent) ? "haut" : "");
+        }
         c.classList.toggle("bio-bas", v === "bas");
         c.classList.toggle("bio-haut", v === "haut");
       });

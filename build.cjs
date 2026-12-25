@@ -19,8 +19,9 @@ const MODULES = [
   ["pdfmd", "PDF vers Markdown : bouton sur les PDF ouverts, clic droit et commande"],
   ["videraclasser", "Bouton Vider À classer : vide les notes Markdown du dossier À classer après confirmation"],
   ["cyberlab", "CyberLab : convertit les exports HTML CyberLab en note Markdown anonymisée"],
+  ["imagemask", "Images : rognage et masquage définitif par carrés noirs (réencodage sans métadonnées)"],
 ];
-const STYLES = ["copier", "examens", "tableaux", "cellules-fusionnees", "details-examen-conditionnels", "filtres", "pastilles", "couleurs", "lu", "pdfmd", "videraclasser"];
+const STYLES = ["copier", "examens", "tableaux", "cellules-fusionnees", "details-examen-conditionnels", "filtres", "pastilles", "couleurs", "lu", "pdfmd", "videraclasser", "imagemask"];
 
 const src = (file) => fs.readFileSync(path.join(__dirname, "src", file), "utf8").replace(/\r\n/g, "\n");
 

@@ -49,8 +49,171 @@ const STATUTS_AUTORISES = new Map([
   ["en cours", "en cours"],
 ]);
 
-const IONO_RE = /^(sodium|potassium|chlore|co2 total|bicarbonates?|hco3|reserve alcaline|trou anionique|calcium|phosphore|magnesium|uree|creatinine|formule ckd\s*-?\s*epi|dfg|interpretation irc|osmolarite)/;
+const IONO_RE = /^(sodium|potassium|chlore|co2 total|bicarbonates?|hco3|reserve alcaline|trou anionique|calcium|phosphore|magnesium|uree|creatinine|formule ckd\s*-?\s*epi|commentaire ckd\s*-?\s*epi|dfg|interpretation irc|osmolarite)/;
 const GDS_RE = /^(ph|paco2|pao2|pco2|po2|sao2|lactates?)\b/;
+
+// Correspondance entre libellés CyberLab (normalisés) et noms utilisés dans les fiches W / Modèle hospit / Normes biologiques
+const ALIAS_LIBELLES = new Map([
+  // Hématologie / coagulation
+  ["globules blancs", "GB"],
+  ["leucocytes", "GB"],
+  ["globules rouges", "GR"],
+  ["hematies", "GR"],
+  ["hemoglobine", "Hb"],
+  ["hematocrite", "Hématocrite"],
+  ["volume globulaire moyen", "VGM"],
+  ["t.g.m.h.", "TCMH"],
+  ["t.c.m.h.", "TCMH"],
+  ["tgmh", "TCMH"],
+  ["tcmh", "TCMH"],
+  ["c.c.m.h.", "CCMH"],
+  ["ccmh", "CCMH"],
+  ["plaquettes", "Plaquettes"],
+  ["taux de prothrombine", "TP"],
+  ["inr", "INR"],
+  ["tca ratio patient / temoin", "TCA"],
+  ["tca ratio", "TCA"],
+  ["taux de fibrinogene", "Fibrinogène"],
+  ["fibrinogene", "Fibrinogène"],
+  ["d-dimeres", "D-dimères"],
+  ["d dimeres", "D-dimères"],
+  ["facteur ii", "Facteur II"],
+  ["facteur v", "Facteur V"],
+  ["facteur vii", "Facteur VII"],
+  ["facteur x", "Facteur X"],
+  // Ionogramme / rénal
+  ["sodium", "Na"],
+  ["potassium", "K"],
+  ["chlore", "Chlore"],
+  ["co2 total", "CO2 total"],
+  ["bicarbonates", "Bicarbonates"],
+  ["reserve alcaline", "Bicarbonates"],
+  ["trou anionique", "Trou anionique"],
+  ["calcium", "Calcium"],
+  ["calcium ionise", "Calcium ionisé"],
+  ["phosphore", "Phosphore"],
+  ["phosphatemie", "Phosphore"],
+  ["phosphoremie", "Phosphore"],
+  ["magnesium", "Mg"],
+  ["uree", "Urée"],
+  ["creatinine", "Créatinine"],
+  ["formule ckdepi", "DFG"],
+  ["formule ckd-epi", "DFG"],
+  ["dfg ckdepi", "DFG"],
+  ["dfg ckd-epi", "DFG"],
+  ["osmolarite calculee", "Osmolarité calculée"],
+  ["osmolalite", "Osmolalité"],
+  // Biochimie
+  ["proteines", "Protéines"],
+  ["proteines totales", "Protéines"],
+  ["protidemie", "Protéines"],
+  ["albumine", "Albumine"],
+  ["albuminemie", "Albumine"],
+  ["prealbumine", "Préalbumine"],
+  ["bilirubine totale", "Bilirubine"],
+  ["asat", "ASAT"],
+  ["tgo", "ASAT"],
+  ["alat", "ALAT"],
+  ["tgp", "ALAT"],
+  ["gamma gt", "GGT"],
+  ["gamma-gt", "GGT"],
+  ["ggt", "GGT"],
+  ["phosphatases alcalines", "PAL"],
+  ["pal", "PAL"],
+  ["lipase", "Lipase"],
+  ["lipasemie", "Lipase"],
+  ["proteine c reactive", "CRP"],
+  ["c reactive protein", "CRP"],
+  ["crp", "CRP"],
+  ["procalcitonine", "PCT"],
+  ["pct", "PCT"],
+  ["creatine kinase", "CPK"],
+  ["cpk", "CPK"],
+  ["lactate deshydrogenase", "LDH"],
+  ["ldh", "LDH"],
+  ["ferritine", "Ferritine"],
+  ["ferritinemie", "Ferritine"],
+  ["fer serique", "Fer"],
+  ["fer", "Fer"],
+  ["transferrine", "Transferrine"],
+  ["coefficient de saturation de la transferrine", "CST"],
+  ["coefficient de saturation", "CST"],
+  ["cst", "CST"],
+  ["haptoglobine", "Haptoglobine"],
+  ["acide urique", "Acide urique"],
+  ["uricemie", "Acide urique"],
+  ["vitamine b12", "B12"],
+  ["folates seriques", "B9"],
+  ["folates", "B9"],
+  ["vitamine b9", "B9"],
+  ["25-oh vitamine d", "Vitamine D"],
+  ["vitamine d", "Vitamine D"],
+  ["tsh", "TSH"],
+  ["tsh ultra-sensible", "TSH"],
+  ["tsh us", "TSH"],
+  ["t4 libre", "T4L"],
+  ["t4l", "T4L"],
+  ["t3 libre", "T3L"],
+  ["t3l", "T3L"],
+  ["troponine ic", "Troponine Ic"],
+  ["troponine i", "Troponine Ic"],
+  ["nt-probnp", "NT-proBNP"],
+  ["nt pro bnp", "NT-proBNP"],
+  ["bnp", "BNP"],
+  ["hba1c", "HbA1c"],
+  ["hemoglobine glyquee", "HbA1c"],
+  ["cholesterol total", "Cholestérol total"],
+  ["cholesterol hdl", "HDL"],
+  ["cholesterol ldl", "LDL"],
+  ["triglycerides", "Triglycérides"],
+  // Gaz du sang
+  ["ph", "pH"],
+  ["pco2", "PaCO2"],
+  ["paco2", "PaCO2"],
+  ["po2", "PaO2"],
+  ["pao2", "PaO2"],
+  ["sao2", "SaO2"],
+  ["hco3", "HCO3"],
+  ["lactate", "Lactates"],
+  ["lactates", "Lactates"],
+  // Bactériologie
+  ["urines - tube borate", "ECBU"],
+  ["hemoculture", "Hémocultures"],
+  ["hemocultures", "Hémocultures"],
+]);
+
+const FORMULE_COURT = new Map([
+  ["polynucleaires neutrophiles", "PNN"],
+  ["polynucleaires eosinophiles", "Éosinophiles"],
+  ["polynucleaires basophiles", "Basophiles"],
+  ["lymphocytes", "Lymphocytes"],
+  ["monocytes", "Monocytes"],
+  ["reticulocytes", "Réticulocytes"],
+]);
+
+function harmoniserLibelle(label, unit) {
+  const n = norm(label);
+  const u = norm(unit);
+  if (ALIAS_LIBELLES.has(n)) return ALIAS_LIBELLES.get(n);
+
+  const mPar = n.match(/^(.*?)\s*\(([^)]*)\)$/);
+  const base = mPar ? mPar[1].trim() : n;
+  const par = mPar ? mPar[2].trim() : "";
+
+  if (FORMULE_COURT.has(base)) {
+    const court = FORMULE_COURT.get(base);
+    if (u === "%" || par === "%") return `${court} (%)`;
+    if (u === "giga/l" || u === "g/l" || par === "g/l" || par === "giga/l") return court;
+    return label;
+  }
+
+  if (base === "glucose" || base === "glycemie") {
+    if (u === "mmol/l" || par === "mmol/l") return "Glycémie (mmol/L)";
+    return "Glycémie";
+  }
+
+  return label;
+}
 
 function norm(s) {
   return String(s || "")
@@ -371,7 +534,7 @@ function parseCyberLabHtml(raw, opts = {}) {
     observations.push({
       discipline: currentDiscipline.split(" - ")[0].trim(),
       section: currentSection,
-      label,
+      label: harmoniserLibelle(label, unit),
       unit,
       values,
       emoji: emojiPour(currentDiscipline, label),
@@ -609,6 +772,7 @@ CyberLabPlugin._test = {
   noteNameFor,
   companionFilesDir,
   emojiPour,
+  harmoniserLibelle,
 };
 
 module.exports = CyberLabPlugin;

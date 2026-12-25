@@ -1,0 +1,70 @@
+.oh-img-bar {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding-right: 24px;
+}
+
+.oh-img-bar button.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.oh-mask .oh-img-sheet {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  background: var(--background-secondary);
+}
+
+.oh-img-stage {
+  position: relative;
+  display: inline-block;
+  overflow: hidden;
+  line-height: 0;
+  margin: auto;
+}
+
+.oh-img-stage canvas {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 90vw;
+  max-height: calc(94vh - 150px);
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.oh-img-black {
+  position: absolute;
+  pointer-events: none;
+  background: #000;
+  z-index: 2;
+}
+
+.oh-img-crop-overlay {
+  position: absolute;
+  pointer-events: none;
+  border: 2px solid var(--interactive-accent);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.55);
+  z-index: 3;
+}
+
+.oh-img-draft {
+  position: absolute;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.oh-img-draft.is-mask {
+  background: rgba(0, 0, 0, 0.85);
+}
+
+.oh-img-draft.is-crop {
+  border: 2px dashed var(--interactive-accent);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.35);
+}
