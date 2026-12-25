@@ -1095,6 +1095,20 @@ module.exports = class ExamFiltresPlugin extends Plugin {
         e.stopPropagation();
         window.dispatchEvent(new CustomEvent("outils-hospit-ajouter-examen", { detail: { el: bar, emoji: chosen } }));
       });
+      // Fusionner : importe un autre tableau de biologie (ex. export CyberLab) sans doublons et en remplaçant ⏳
+      const mergeBtn = bar.createEl("button", {
+        cls: "exam-filtre-bouton exam-filtre-fusion",
+        text: "Fusionner",
+        attr: { type: "button", title: "Fusionner un autre tableau de biologie dans celui-ci" },
+      });
+      mergeBtn.addEventListener("mousedown", (e) => e.preventDefault());
+      mergeBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const root = table.closest(".markdown-reading-view, .markdown-source-view, .view-content") || document;
+        const tableIndex = Math.max(0, [...root.querySelectorAll("table")].filter(isExamTable).indexOf(table));
+        window.dispatchEvent(new CustomEvent("outils-hospit-fusionner-bio", { detail: { path, tableIndex } }));
+      });
       // Première ligne vide (bouton émoji sans émoji) toujours affichée : c'est par elle qu'on crée une nouvelle catégorie
       // (☣️ pour des hémocultures) ; cachée avec les autres, aucune catégorie ne pouvait plus être ajoutée
       const vide = rows.find(({ tr, cat }) => {

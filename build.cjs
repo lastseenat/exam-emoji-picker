@@ -20,8 +20,9 @@ const MODULES = [
   ["videraclasser", "Bouton Vider À classer : vide les notes Markdown du dossier À classer après confirmation"],
   ["cyberlab", "CyberLab : convertit les exports HTML CyberLab en note Markdown anonymisée"],
   ["imagemask", "Images : rognage et masquage définitif par carrés noirs (réencodage sans métadonnées)"],
+  ["fusionbio", "Biologie : fusion de deux tableaux d'examens sans doublons et remplacement des sabliers"],
 ];
-const STYLES = ["copier", "examens", "tableaux", "cellules-fusionnees", "details-examen-conditionnels", "filtres", "pastilles", "couleurs", "lu", "pdfmd", "videraclasser", "imagemask"];
+const STYLES = ["copier", "examens", "tableaux", "cellules-fusionnees", "details-examen-conditionnels", "filtres", "pastilles", "couleurs", "lu", "pdfmd", "videraclasser", "imagemask", "fusionbio"];
 
 const src = (file) => fs.readFileSync(path.join(__dirname, "src", file), "utf8").replace(/\r\n/g, "\n");
 

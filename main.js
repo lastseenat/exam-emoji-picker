@@ -4129,6 +4129,20 @@ module.exports = class ExamFiltresPlugin extends Plugin {
         e.stopPropagation();
         window.dispatchEvent(new CustomEvent("outils-hospit-ajouter-examen", { detail: { el: bar, emoji: chosen } }));
       });
+      // Fusionner : importe un autre tableau de biologie (ex. export CyberLab) sans doublons et en remplaçant ⏳
+      const mergeBtn = bar.createEl("button", {
+        cls: "exam-filtre-bouton exam-filtre-fusion",
+        text: "Fusionner",
+        attr: { type: "button", title: "Fusionner un autre tableau de biologie dans celui-ci" },
+      });
+      mergeBtn.addEventListener("mousedown", (e) => e.preventDefault());
+      mergeBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const root = table.closest(".markdown-reading-view, .markdown-source-view, .view-content") || document;
+        const tableIndex = Math.max(0, [...root.querySelectorAll("table")].filter(isExamTable).indexOf(table));
+        window.dispatchEvent(new CustomEvent("outils-hospit-fusionner-bio", { detail: { path, tableIndex } }));
+      });
       // Première ligne vide (bouton émoji sans émoji) toujours affichée : c'est par elle qu'on crée une nouvelle catégorie
       // (☣️ pour des hémocultures) ; cachée avec les autres, aucune catégorie ne pouvait plus être ajoutée
       const vide = rows.find(({ tr, cat }) => {
@@ -8960,7 +8974,8 @@ function parseOrderHeader(th) {
 function arrondirUnDecimal(val) {
   const m = String(val || "").match(/^([<>≤≥]?\s*-?)(\d+)[.,](\d+)(\s*(?:[▲▼*])?)$/);
   if (!m) return val;
-  const rounded = Math.round(Number(`${m[2]}.${m[3]}`) * 10) / 10;
+  const num = Number(`${m[2]}.${m[3]}`);
+  const rounded = Math.abs(num) < 0.1 ? Math.round(num * 100) / 100 : Math.round(num * 10) / 10;
   return `${m[1]}${rounded}${m[4]}`;
 }
 
@@ -9998,8 +10013,738 @@ module.exports = ImageMaskPlugin;
   return module.exports;
 })();
 
+// ===== Biologie : fusion de deux tableaux d'examens sans doublons et remplacement des sabliers (src/fusionbio.js) =====
+const module_fusionbio = (function () {
+  const module = { exports: {} };
+const { Modal, Notice, Plugin, SuggestModal, TFile } = require("obsidian");
+
+// Fusionne un tableau de biologie source (ex. note CyberLab) dans un tableau de biologie cible :
+// - détecte les doublons d'examens (alias usuels + émojis tolérés, variantes d'unité distinctes)
+// - détecte les doublons de dates (J0 (22/12), 22/12, 22/12/26, 22/12/2026…)
+// - remplace un sablier (⏳ / En cours / Demandé) par la vraie valeur si elle existe
+// - ne crée jamais de doublon de valeur identique ni n'écrase une vraie valeur existante sans prévenir
+
+const INVISIBLES = /[\u200b\u200c\u200d\ufeff]/g;
+const EMOJI_START = /^\s*(\p{Extended_Pictographic}\uFE0F?)/u;
+const EMOJI_ANY = /(\p{Extended_Pictographic}\uFE0F?)/u;
+const EXAM_BTN_RE = /<button\b[^>]*class=["'][^"']*exam-emoji-inline-picker[^"']*["'][^>]*>([\s\S]*?)<\/button>/i;
+const SEP_RE = /^\s*\|[\s|:-]+\|\s*$/;
+
+const ALIAS_CLE = new Map([
+  ["sodium", "na"],
+  ["na", "na"],
+  ["potassium", "k"],
+  ["k", "k"],
+  ["cl", "chlore"],
+  ["chlore", "chlore"],
+  ["ca", "calcium"],
+  ["calcium", "calcium"],
+  ["calcemie", "calcium"],
+  ["calciumcorrige", "calcium"],
+  ["mg", "magnesium"],
+  ["magnesium", "magnesium"],
+  ["hb", "hb"],
+  ["hemoglobine", "hb"],
+  ["ht", "hematocrite"],
+  ["hematocrite", "hematocrite"],
+  ["gb", "gb"],
+  ["leucocytes", "gb"],
+  ["globulesblancs", "gb"],
+  ["pnn", "pnn"],
+  ["neutrophiles", "pnn"],
+  ["polynucleairesneutrophiles", "pnn"],
+  ["pne", "eosinophiles"],
+  ["eosinophiles", "eosinophiles"],
+  ["polynucleaireseosinophiles", "eosinophiles"],
+  ["pnb", "basophiles"],
+  ["basophiles", "basophiles"],
+  ["polynucleairesbasophiles", "basophiles"],
+  ["bil", "bilirubine"],
+  ["bilirubine", "bilirubine"],
+  ["bilirubinetotale", "bilirubine"],
+  ["crp", "crp"],
+  ["proteinecreactive", "crp"],
+  ["pct", "pct"],
+  ["procalcitonine", "pct"],
+  ["dfg", "dfg"],
+  ["ckdepi", "dfg"],
+  ["formuleckdepi", "dfg"],
+  ["prot", "proteines"],
+  ["proteines", "proteines"],
+  ["proteines totales", "proteines"],
+  ["proteinestotales", "proteines"],
+  ["protidemie", "proteines"],
+  ["alb", "albumine"],
+  ["albumine", "albumine"],
+  ["albuminemie", "albumine"],
+  ["b9", "b9"],
+  ["folates", "b9"],
+  ["folatesseriques", "b9"],
+  ["vitamineb9", "b9"],
+  ["b12", "b12"],
+  ["vitamineb12", "b12"],
+  ["tca", "tca"],
+  ["tcaratio", "tca"],
+  ["tcaratiopatienttemoin", "tca"],
+  ["tp", "tp"],
+  ["tauxdeprothrombine", "tp"],
+  ["fibrinogene", "fibrinogene"],
+  ["tauxdefibrinogene", "fibrinogene"],
+  ["hemoculture", "hemocultures"],
+  ["hemocultures", "hemocultures"],
+  ["urines", "ecbu"],
+  ["urinestubeborate", "ecbu"],
+  ["ecbu", "ecbu"],
+  ["tsh", "tsh"],
+  ["tshus", "tsh"],
+  ["cpk", "cpk"],
+  ["ck", "cpk"],
+  ["acideurique", "acideurique"],
+  ["uricemie", "acideurique"],
+  ["glycerie", "glycemie"],
+  ["glycemie", "glycemie"],
+  ["glucose", "glycemie"],
+  ["tgmh", "tcmh"],
+  ["tcmh", "tcmh"],
+  ["ccmh", "ccmh"],
+  ["cst", "cst"],
+  ["coefficientdesaturationdelatransferrine", "cst"],
+]);
+
+function splitMdRow(line) {
+  return String(line || "")
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split(/(?<!\\)\|/)
+    .map((c) => c.trim());
+}
+
+function cleanText(s) {
+  return String(s || "")
+    .replace(INVISIBLES, "")
+    .replace(/<[^>]+>/g, "")
+    .replace(/\u00a0/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function normBasic(s) {
+  return cleanText(s)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+}
+
+function cleAlpha(s) {
+  return normBasic(s).replace(/[^a-z0-9]/g, "");
+}
+
+function stripEmojiVar(s) {
+  return String(s || "").replace(/\uFE0F/g, "").trim();
+}
+
+function isColUnite(s) {
+  return cleAlpha(s) === "unite";
+}
+
+function cleExamen(rawName) {
+  const withoutEmoji = cleanText(rawName).replace(/\p{Extended_Pictographic}\uFE0F?/gu, "").trim();
+  const mPar = withoutEmoji.match(/^(.*?)\s*\(([^)]*)\)\s*$/);
+  const baseRaw = mPar ? mPar[1].trim() : withoutEmoji;
+  const parRaw = mPar ? mPar[2].trim() : "";
+  const baseKey = cleAlpha(baseRaw);
+  const canon = ALIAS_CLE.get(baseKey) || baseKey;
+  if (!parRaw) return canon;
+  const parNorm = normBasic(parRaw).replace(/\s/g, "").replace(/µ/g, "u");
+  // Garder les variantes d'unité distinctes (ex. Glycémie (mmol/L) ≠ Glycémie)
+  if (/^(%|mmol\/l|g\/l|mg\/l|ug\/l|pmol\/l|ng\/ml|ng\/l|ui\/l|u\/l|g\/dl|giga\/l|tera\/l)$/.test(parNorm)) {
+    return `${canon}::${parNorm}`;
+  }
+  return canon;
+}
+
+function parseDateCol(header, fallbackYear) {
+  const txt = cleanText(header);
+  const m = txt.match(/(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?/);
+  if (!m) return null;
+  const d = Number(m[1]);
+  const mo = Number(m[2]);
+  if (d < 1 || d > 31 || mo < 1 || mo > 12) return null;
+  let y = fallbackYear;
+  if (m[3]) y = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
+  const pad = (n) => String(n).padStart(2, "0");
+  return { key: `${y}-${pad(mo)}-${pad(d)}`, sortNum: y * 10000 + mo * 100 + d, y, mo, d };
+}
+
+function estSablier(val) {
+  const t = cleanText(val);
+  if (!t) return false;
+  if (/^⏳/.test(t)) return true;
+  const n = normBasic(t);
+  return /^\(?\s*(en\s*cours|demandee?s?)\b/.test(n);
+}
+
+function estVide(val) {
+  const t = cleanText(val);
+  return !t || t === "^" || t === "<" || t === "-";
+}
+
+function normVal(val) {
+  return normBasic(val).replace(/,/g, ".").replace(/\s+/g, " ").trim();
+}
+
+function parseExamTables(mdText, fallbackYear = new Date().getFullYear()) {
+  const nl = mdText.includes("\r\n") ? "\r\n" : "\n";
+  const lines = mdText.split(/\r?\n/);
+  const tables = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    if (!/^\s*\|/.test(lines[i])) {
+      i++;
+      continue;
+    }
+    const startLine = i;
+    while (i < lines.length && /^\s*\|/.test(lines[i])) i++;
+    const endLine = i; // exclusif
+    if (endLine - startLine < 2) continue;
+    const headers = splitMdRow(lines[startLine]);
+    const examIdx = headers.findIndex((c) => cleanText(c) === "Examen");
+    if (examIdx < 0) continue;
+
+    const unitIdx = headers.findIndex((c, idx) => idx > examIdx && isColUnite(c));
+    const sepLine = SEP_RE.test(lines[startLine + 1]) ? lines[startLine + 1] : null;
+    const sepCells = sepLine ? splitMdRow(sepLine) : headers.map(() => "---");
+    const bodyStart = sepLine ? startLine + 2 : startLine + 1;
+
+    const dateCols = [];
+    for (let col = examIdx + 1; col < headers.length; col++) {
+      if (col === unitIdx) continue;
+      dateCols.push({
+        idx: col,
+        header: headers[col],
+        date: parseDateCol(headers[col], fallbackYear),
+      });
+    }
+
+    const rows = [];
+    let currentCat = "";
+    for (let r = bodyStart; r < endLine; r++) {
+      const cells = splitMdRow(lines[r]);
+      while (cells.length < headers.length) cells.push("");
+      let cat = currentCat;
+      let ownBtn = false;
+      if (examIdx > 0) {
+        const before = cells.slice(0, examIdx).join(" ");
+        const btnMatch = before.match(EXAM_BTN_RE);
+        if (btnMatch) {
+          ownBtn = true;
+          const emo = (btnMatch[1].match(EMOJI_ANY) || [, ""])[1];
+          cat = stripEmojiVar(emo);
+        } else if (!before.trim().startsWith("^")) {
+          const emo = (cleanText(before).match(EMOJI_ANY) || [, ""])[1];
+          if (emo) cat = stripEmojiVar(emo);
+        }
+      }
+      const rawExam = cells[examIdx] || "";
+      const cleanExam = cleanText(rawExam);
+      const emoInline = (cleanExam.match(EMOJI_START) || [, ""])[1];
+      if (emoInline) cat = stripEmojiVar(emoInline);
+      if (cat) currentCat = cat;
+
+      const nameOnly = cleanExam.replace(EMOJI_START, "").trim();
+      const key = nameOnly ? cleExamen(nameOnly) : "";
+      const unit = unitIdx >= 0 ? cleanText(cells[unitIdx]) : "";
+
+      rows.push({
+        line: lines[r],
+        cells,
+        cat: nameOnly ? cat : "",
+        ownBtn,
+        name: nameOnly,
+        key,
+        unit,
+      });
+    }
+
+    tables.push({
+      nl,
+      lines,
+      startLine,
+      endLine,
+      headers,
+      sepCells,
+      examIdx,
+      unitIdx,
+      dateCols,
+      rows,
+    });
+  }
+
+  return tables;
+}
+
+function detectAscending(dateCols) {
+  const nums = dateCols.map((c) => c.date?.sortNum).filter((n) => typeof n === "number");
+  if (nums.length < 2) return true;
+  let asc = 0;
+  let desc = 0;
+  for (let i = 1; i < nums.length; i++) {
+    if (nums[i] > nums[i - 1]) asc++;
+    else if (nums[i] < nums[i - 1]) desc++;
+  }
+  return asc >= desc;
+}
+
+function formatDateHeaderForTarget(srcCol, targetAscending, fallbackYear) {
+  if (!srcCol.date) return srcCol.header;
+  const { d, mo, y } = srcCol.date;
+  const pad = (n) => String(n).padStart(2, "0");
+  return y === fallbackYear ? `${pad(d)}/${pad(mo)}` : `${pad(d)}/${pad(mo)}/${String(y).slice(-2)}`;
+}
+
+function mergeCellsValue(tgtVal, srcVal) {
+  const tEmpty = estVide(tgtVal);
+  const sEmpty = estVide(srcVal);
+  if (sEmpty) return { value: tgtVal, action: "none" };
+  if (tEmpty) return { value: srcVal, action: "added" };
+  const tWait = estSablier(tgtVal);
+  const sWait = estSablier(srcVal);
+  if (tWait && sWait) return { value: tgtVal, action: "duplicate" };
+  if (tWait && !sWait) return { value: srcVal, action: "replaced_hourglass" };
+  if (sWait && !tWait) return { value: tgtVal, action: "kept_real" };
+  if (normVal(tgtVal) === normVal(srcVal)) return { value: tgtVal, action: "duplicate" };
+  return { value: tgtVal, action: "conflict" };
+}
+
+function computeMerge(targetMd, targetTableIdx, sourceMd, sourceTableIdx = 0, fallbackYear = new Date().getFullYear()) {
+  const targetTables = parseExamTables(targetMd, fallbackYear);
+  const sourceTables = parseExamTables(sourceMd, fallbackYear);
+  const tgt = targetTables[targetTableIdx];
+  const src = sourceTables[sourceTableIdx];
+  if (!tgt) throw new Error("Tableau de biologie cible introuvable");
+  if (!src) throw new Error("Tableau de biologie source introuvable");
+
+  // Cloner l'état du tableau cible
+  const headers = [...tgt.headers];
+  const sepCells = [...tgt.sepCells];
+  const colMeta = tgt.dateCols.map((c) => ({ ...c }));
+  const rows = tgt.rows.map((r) => ({
+    ...r,
+    cells: [...r.cells],
+  }));
+
+  const rowIdxByKey = new Map();
+  rows.forEach((r, idx) => {
+    if (r.key && !rowIdxByKey.has(r.key)) rowIdxByKey.set(r.key, idx);
+  });
+
+  const stats = {
+    addedCols: [],
+    addedRows: [],
+    addedValues: 0,
+    replacedHourglasses: 0,
+    duplicatesSkipped: 0,
+    conflicts: [],
+  };
+
+  // Correspondance des colonnes de dates (gère les colonnes multiples du même jour)
+  const usedTargetColIdxs = new Set();
+  const colMap = new Map(); // srcCol.idx -> targetColIdx
+  const ascending = detectAscending(tgt.dateCols);
+
+  const canShareCol = (srcCol, tgtColIdx) => {
+    for (const sRow of src.rows) {
+      if (!sRow.key || !rowIdxByKey.has(sRow.key)) continue;
+      const tRow = rows[rowIdxByKey.get(sRow.key)];
+      const res = mergeCellsValue(tRow.cells[tgtColIdx] || "", sRow.cells[srcCol.idx] || "");
+      if (res.action === "conflict") return false;
+    }
+    return true;
+  };
+
+  for (const sCol of src.dateCols) {
+    let matchedColIdx = -1;
+    if (sCol.date) {
+      // 1. D'abord une colonne libre de la même date
+      const exactFree = colMeta.find((c) => c.date && c.date.key === sCol.date.key && !usedTargetColIdxs.has(c.idx));
+      if (exactFree) {
+        matchedColIdx = exactFree.idx;
+        usedTargetColIdxs.add(matchedColIdx);
+      } else {
+        // 2. Sinon une colonne déjà utilisée de la même date si aucune vraie valeur ne rentre en conflit
+        const sameDay = colMeta.find((c) => c.date && c.date.key === sCol.date.key && canShareCol(sCol, c.idx));
+        if (sameDay) matchedColIdx = sameDay.idx;
+      }
+    } else {
+      const sameHeader = colMeta.find((c) => normBasic(c.header) === normBasic(sCol.header));
+      if (sameHeader) matchedColIdx = sameHeader.idx;
+    }
+
+    if (matchedColIdx >= 0) {
+      colMap.set(sCol.idx, matchedColIdx);
+      continue;
+    }
+
+    // Ajouter une nouvelle colonne dans l'ordre chronologique du tableau cible
+    const newHeader = formatDateHeaderForTarget(sCol, ascending, fallbackYear);
+    let insertAt = headers.length;
+    if (sCol.date) {
+      for (const c of colMeta) {
+        if (!c.date) continue;
+        const goesBefore = ascending ? sCol.date.sortNum < c.date.sortNum : sCol.date.sortNum > c.date.sortNum;
+        if (goesBefore) {
+          insertAt = c.idx;
+          break;
+        }
+      }
+    }
+    headers.splice(insertAt, 0, newHeader);
+    sepCells.splice(insertAt, 0, "---");
+    for (const r of rows) r.cells.splice(insertAt, 0, "");
+    for (const c of colMeta) if (c.idx >= insertAt) c.idx++;
+    for (const [k, v] of colMap.entries()) if (v >= insertAt) colMap.set(k, v + 1);
+    const updatedUsed = new Set();
+    for (const idx of usedTargetColIdxs) updatedUsed.add(idx >= insertAt ? idx + 1 : idx);
+    usedTargetColIdxs.clear();
+    for (const idx of updatedUsed) usedTargetColIdxs.add(idx);
+    colMeta.push({ idx: insertAt, header: newHeader, date: sCol.date });
+    colMeta.sort((a, b) => a.idx - b.idx);
+    usedTargetColIdxs.add(insertAt);
+    colMap.set(sCol.idx, insertAt);
+    stats.addedCols.push(newHeader);
+  }
+
+  // Fusionner les lignes source dans les lignes cible
+  for (const sRow of src.rows) {
+    if (!sRow.key) continue;
+    const hasUsefulSrc = src.dateCols.some((c) => !estVide(sRow.cells[c.idx]));
+    if (!hasUsefulSrc) continue;
+
+    if (rowIdxByKey.has(sRow.key)) {
+      const tRow = rows[rowIdxByKey.get(sRow.key)];
+      if (tgt.unitIdx >= 0 && estVide(tRow.cells[tgt.unitIdx]) && sRow.unit) {
+        tRow.cells[tgt.unitIdx] = sRow.unit;
+      }
+      for (const sCol of src.dateCols) {
+        const tIdx = colMap.get(sCol.idx);
+        const sVal = sRow.cells[sCol.idx] || "";
+        const tVal = tRow.cells[tIdx] || "";
+        const res = mergeCellsValue(tVal, sVal);
+        if (res.action === "added") {
+          tRow.cells[tIdx] = res.value;
+          stats.addedValues++;
+        } else if (res.action === "replaced_hourglass") {
+          tRow.cells[tIdx] = res.value;
+          stats.replacedHourglasses++;
+        } else if (res.action === "duplicate") {
+          stats.duplicatesSkipped++;
+        } else if (res.action === "conflict") {
+          stats.conflicts.push({
+            exam: tRow.name || sRow.name,
+            col: headers[tIdx],
+            targetVal: tVal,
+            sourceVal: sVal,
+          });
+        }
+      }
+      continue;
+    }
+
+    // Nouvelle ligne d'examen : insérer à la fin de sa catégorie (même émoji)
+    const cells = new Array(headers.length).fill("");
+    const emoji = sRow.cat || "";
+    let lastSameCat = -1;
+    for (let idx = 0; idx < rows.length; idx++) {
+      if (emoji && stripEmojiVar(rows[idx].cat) === stripEmojiVar(emoji)) lastSameCat = idx;
+    }
+    if (tgt.examIdx > 0) {
+      cells[0] =
+        lastSameCat >= 0
+          ? "^"
+          : `<button class="exam-emoji-inline-picker" data-exam-emoji-picker>${emoji}</button>`;
+      cells[tgt.examIdx] = sRow.name;
+    } else {
+      cells[tgt.examIdx] = emoji ? `${emoji} ${sRow.name}` : sRow.name;
+    }
+    if (tgt.unitIdx >= 0) cells[tgt.unitIdx] = sRow.unit || "";
+
+    for (const sCol of src.dateCols) {
+      const tIdx = colMap.get(sCol.idx);
+      const sVal = sRow.cells[sCol.idx] || "";
+      if (!estVide(sVal)) {
+        cells[tIdx] = sVal;
+        stats.addedValues++;
+      }
+    }
+
+    const newRow = {
+      cells,
+      cat: emoji,
+      ownBtn: tgt.examIdx > 0 && lastSameCat < 0,
+      name: sRow.name,
+      key: sRow.key,
+      unit: sRow.unit || "",
+    };
+    const insertRowAt = lastSameCat >= 0 ? lastSameCat + 1 : rows.length;
+    rows.splice(insertRowAt, 0, newRow);
+    // Décaler les indices mémorisés
+    for (const [k, idx] of rowIdxByKey.entries()) {
+      if (idx >= insertRowAt) rowIdxByKey.set(k, idx + 1);
+    }
+    rowIdxByKey.set(newRow.key, insertRowAt);
+    stats.addedRows.push(emoji ? `${emoji} ${sRow.name}` : sRow.name);
+  }
+
+  // Reconstruire uniquement le bloc du tableau cible
+  const formatRow = (arr) => `| ${arr.join(" | ")} |`;
+  const rebuilt = [
+    formatRow(headers),
+    formatRow(sepCells),
+    ...rows.map((r) => formatRow(r.cells)),
+  ];
+  const outLines = [
+    ...tgt.lines.slice(0, tgt.startLine),
+    ...rebuilt,
+    ...tgt.lines.slice(tgt.endLine),
+  ];
+  return {
+    mergedText: outLines.join(tgt.nl),
+    stats,
+  };
+}
+
+class SourceBioSuggestModal extends SuggestModal {
+  constructor(app, candidates, onChoose) {
+    super(app);
+    this.candidates = candidates;
+    this.onChoose = onChoose;
+    this.setPlaceholder("Choisir le tableau de biologie à fusionner dans la note…");
+  }
+
+  getSuggestions(query) {
+    const q = normBasic(query);
+    if (!q) return this.candidates;
+    return this.candidates.filter((c) => normBasic(c.label).includes(q) || normBasic(c.file.path).includes(q));
+  }
+
+  renderSuggestion(item, el) {
+    el.createDiv({ text: item.file.basename, cls: "oh-fusion-title" });
+    el.createDiv({ text: item.meta, cls: "oh-fusion-meta" });
+  }
+
+  onChooseSuggestion(item) {
+    this.onChoose(item);
+  }
+}
+
+class MergePreviewModal extends Modal {
+  constructor(app, targetFile, targetTableIdx, sourceItem, plan, onConfirm) {
+    super(app);
+    this.targetFile = targetFile;
+    this.targetTableIdx = targetTableIdx;
+    this.sourceItem = sourceItem;
+    this.plan = plan;
+    this.onConfirm = onConfirm;
+  }
+
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.addClass("oh-fusion-modal");
+    this.setTitle("Fusionner les tableaux de biologie");
+
+    const { stats } = this.plan;
+    contentEl.createEl("p", {
+      text: `Source : ${this.sourceItem.file.basename} → Cible : ${this.targetFile.basename}`,
+    });
+
+    const summary = contentEl.createEl("ul", { cls: "oh-fusion-summary" });
+    summary.createEl("li", { text: `Nouvelles dates ajoutées : ${stats.addedCols.length}${stats.addedCols.length ? " (" + stats.addedCols.join(", ") + ")" : ""}` });
+    summary.createEl("li", { text: `Nouvelles lignes d'examen : ${stats.addedRows.length}` });
+    summary.createEl("li", { text: `Valeurs ajoutées : ${stats.addedValues}` });
+    summary.createEl("li", { text: `Sabliers remplacés par une valeur : ${stats.replacedHourglasses}` });
+    summary.createEl("li", { text: `Doublons ignorés : ${stats.duplicatesSkipped}` });
+    if (stats.conflicts.length) {
+      summary.createEl("li", {
+        text: `Conflits conservés sur la cible : ${stats.conflicts.length}`,
+        cls: "oh-fusion-warn",
+      });
+      const list = contentEl.createEl("ul", { cls: "oh-fusion-conflicts" });
+      for (const c of stats.conflicts.slice(0, 10)) {
+        list.createEl("li", {
+          text: `${c.exam} (${c.col}) : gardé « ${c.targetVal} » (source : « ${c.sourceVal} »)`,
+        });
+      }
+      if (stats.conflicts.length > 10) {
+        list.createEl("li", { text: `… et ${stats.conflicts.length - 10} autre(s)` });
+      }
+    }
+
+    const noChanges = !stats.addedCols.length && !stats.addedRows.length && !stats.addedValues && !stats.replacedHourglasses;
+    if (noChanges) {
+      contentEl.createEl("p", { text: "Aucune nouvelle donnée à ajouter (tout est déjà présent)." });
+    }
+
+    let trashSource = false;
+    if (this.sourceItem.file.path !== this.targetFile.path) {
+      const lbl = contentEl.createEl("label", { cls: "oh-fusion-trash" });
+      const cb = lbl.createEl("input", { type: "checkbox" });
+      cb.onchange = () => { trashSource = cb.checked; };
+      lbl.createSpan({ text: ` Mettre « ${this.sourceItem.file.basename} » à la corbeille après la fusion` });
+    }
+
+    const actions = contentEl.createDiv({ cls: "oh-fusion-actions" });
+    const cancel = actions.createEl("button", { text: "Annuler" });
+    cancel.onclick = () => this.close();
+    const ok = actions.createEl("button", { text: "Fusionner", cls: "mod-cta" });
+    ok.disabled = noChanges;
+    ok.onclick = async () => {
+      ok.disabled = true;
+      try {
+        await this.onConfirm(trashSource);
+        this.close();
+      } catch (err) {
+        ok.disabled = false;
+        new Notice(`Fusion impossible : ${err?.message || err}`, 6000);
+      }
+    };
+  }
+
+  onClose() {
+    this.contentEl.empty();
+  }
+}
+
+class FusionBioPlugin extends Plugin {
+  onload() {
+    this.registerDomEvent(window, "outils-hospit-fusionner-bio", (e) => {
+      const { path, tableIndex } = e.detail || {};
+      if (!path) return;
+      const target = this.app.vault.getAbstractFileByPath(path);
+      if (target instanceof TFile) this.openMergeFlow(target, Number(tableIndex) || 0);
+    });
+
+    this.addCommand({
+      id: "fusionner-tableau-bio",
+      name: "Biologie : fusionner un autre tableau dans la note active",
+      checkCallback: (checking) => {
+        const f = this.app.workspace.getActiveFile();
+        if (!(f instanceof TFile) || f.extension !== "md") return false;
+        if (!checking) this.openMergeFlow(f, 0);
+        return true;
+      },
+    });
+  }
+
+  async openMergeFlow(targetFile, targetTableIdx) {
+    try {
+      const targetOriginal = await this.app.vault.read(targetFile);
+      const targetTables = parseExamTables(targetOriginal);
+      if (!targetTables[targetTableIdx]) {
+        new Notice("Aucun tableau de biologie trouvé dans cette note.", 4000);
+        return;
+      }
+
+      const mdFiles = this.app.vault
+        .getMarkdownFiles()
+        .filter((f) => f.path !== targetFile.path)
+        .sort((a, b) => {
+          const aCyber = /^cyberlab\b/i.test(a.basename) ? 0 : 1;
+          const bCyber = /^cyberlab\b/i.test(b.basename) ? 0 : 1;
+          if (aCyber !== bCyber) return aCyber - bCyber;
+          return (b.stat?.mtime || 0) - (a.stat?.mtime || 0);
+        });
+
+      const candidates = [];
+      for (const file of mdFiles) {
+        const content = await this.app.vault.cachedRead(file);
+        if (!content.includes("Examen")) continue;
+        const tables = parseExamTables(content);
+        tables.forEach((t, idx) => {
+          const nObs = t.rows.filter((r) => r.key).length;
+          if (!nObs) return;
+          const dossier = file.parent && file.parent.path !== "/" ? `${file.parent.path} · ` : "";
+          candidates.push({
+            file,
+            tableIndex: idx,
+            label: `${file.basename} ${file.path}`,
+            meta: `${dossier}${t.dateCols.length} date(s), ${nObs} examens${tables.length > 1 ? ` · tableau ${idx + 1}` : ""}`,
+          });
+        });
+      }
+
+      if (!candidates.length) {
+        new Notice("Aucun autre tableau de biologie trouvé dans le coffre.", 4000);
+        return;
+      }
+
+      new SourceBioSuggestModal(this.app, candidates, async (sourceItem) => {
+        try {
+          const sourceOriginal = await this.app.vault.read(sourceItem.file);
+          const freshTarget = await this.app.vault.read(targetFile);
+          const plan = computeMerge(freshTarget, targetTableIdx, sourceOriginal, sourceItem.tableIndex);
+
+          new MergePreviewModal(
+            this.app,
+            targetFile,
+            targetTableIdx,
+            sourceItem,
+            plan,
+            async (trashSource) => {
+              const nowTarget = await this.app.vault.read(targetFile);
+              if (nowTarget !== freshTarget) {
+                throw new Error("La note cible a changé entre-temps. Relance la fusion.");
+              }
+              const nowSource = await this.app.vault.read(sourceItem.file);
+              if (nowSource !== sourceOriginal) {
+                throw new Error("La note source a changé entre-temps. Relance la fusion.");
+              }
+              await this.app.vault.process(targetFile, (cur) => {
+                if (cur !== freshTarget) throw new Error("La note cible a changé entre-temps.");
+                return plan.mergedText;
+              });
+              const check = await this.app.vault.read(targetFile);
+              if (check !== plan.mergedText) {
+                throw new Error("Vérification d'écriture échouée");
+              }
+              if (trashSource) {
+                if (this.app.fileManager?.trashFile) await this.app.fileManager.trashFile(sourceItem.file);
+                else await this.app.vault.trash(sourceItem.file, false);
+              }
+              const { stats } = plan;
+              new Notice(
+                `Fusion OK : +${stats.addedRows.length} ligne(s), +${stats.addedValues} valeur(s), ${stats.replacedHourglasses} ⏳ remplacé(s), ${stats.duplicatesSkipped} doublon(s) ignoré(s)`,
+                5000
+              );
+            }
+          ).open();
+        } catch (err) {
+          new Notice(`Erreur de fusion : ${err?.message || err}`, 6000);
+        }
+      }).open();
+    } catch (err) {
+      new Notice(`Erreur : ${err?.message || err}`, 5000);
+    }
+  }
+}
+
+FusionBioPlugin._test = {
+  cleExamen,
+  parseDateCol,
+  estSablier,
+  parseExamTables,
+  mergeCellsValue,
+  computeMerge,
+};
+
+module.exports = FusionBioPlugin;
+
+  return module.exports;
+})();
+
 // ===== Plugin principal (src/principal.js) =====
-const MODULES = { copier: module_copier, examens: module_examens, tableaux: module_tableaux, filtres: module_filtres, replier: module_replier, pastilles: module_pastilles, couleurs: module_couleurs, cremojis: module_cremojis, tricr: module_tricr, titres: module_titres, lu: module_lu, effaceur: module_effaceur, pdfmd: module_pdfmd, videraclasser: module_videraclasser, cyberlab: module_cyberlab, imagemask: module_imagemask };
+const MODULES = { copier: module_copier, examens: module_examens, tableaux: module_tableaux, filtres: module_filtres, replier: module_replier, pastilles: module_pastilles, couleurs: module_couleurs, cremojis: module_cremojis, tricr: module_tricr, titres: module_titres, lu: module_lu, effaceur: module_effaceur, pdfmd: module_pdfmd, videraclasser: module_videraclasser, cyberlab: module_cyberlab, imagemask: module_imagemask, fusionbio: module_fusionbio };
 
 const { Modal, Notice, Plugin, apiVersion } = require("obsidian");
 

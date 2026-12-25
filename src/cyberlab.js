@@ -370,7 +370,8 @@ function parseOrderHeader(th) {
 function arrondirUnDecimal(val) {
   const m = String(val || "").match(/^([<>≤≥]?\s*-?)(\d+)[.,](\d+)(\s*(?:[▲▼*])?)$/);
   if (!m) return val;
-  const rounded = Math.round(Number(`${m[2]}.${m[3]}`) * 10) / 10;
+  const num = Number(`${m[2]}.${m[3]}`);
+  const rounded = Math.abs(num) < 0.1 ? Math.round(num * 100) / 100 : Math.round(num * 10) / 10;
   return `${m[1]}${rounded}${m[4]}`;
 }
 

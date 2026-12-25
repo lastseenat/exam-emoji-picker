@@ -781,3 +781,44 @@ td.bio-haut {
   box-shadow: 0 0 0 9999px #000;
 }
 
+
+/* ===== src/fusionbio.css ===== */
+.exam-filtre-fusion {
+  font-size: 0.9em;
+}
+
+.oh-fusion-title {
+  font-weight: 600;
+}
+
+.oh-fusion-meta {
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+}
+
+.oh-fusion-summary,
+.oh-fusion-conflicts {
+  margin: 0.4rem 0;
+  padding-left: 1.2rem;
+}
+
+.oh-fusion-warn {
+  color: var(--text-warning);
+  font-weight: 600;
+}
+
+.oh-fusion-trash {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.8rem;
+  cursor: pointer;
+}
+
+.oh-fusion-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+
