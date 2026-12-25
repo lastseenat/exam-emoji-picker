@@ -36,6 +36,23 @@ const LIBELLES_EXCLUS = [
   /^commentaire general\b/,
   /^commentaire biotine$/,
   /^commentaire ckd\s*-?\s*epi\b/,
+  /^interpretation\s+(irc|dfg)\b/,
+  /^hemogramme$/,
+  /^formule leucocytaire$/,
+  /^globules rouges$/,
+  /^hematies$/,
+  /^t\.?[gc]\.?m\.?h\.?$/,
+  /^c\.?c\.?m\.?h\.?$/,
+  /^volume moyen plaquettaire$/,
+  /^vmp$/,
+  /^indice de distrib\.?\s*des plaq\.?$/,
+  /^idp$/,
+  /^erythroblastes\b/,
+  /^fraction hrf\b/,
+  /^fraction irf\b/,
+  /^teneur en hb des reticulocytes\b/,
+  /^tca temps patient\b/,
+  /^tca temps temoin\b/,
   /^identit/,
   /\bipp\b/,
   /^nom$/,
@@ -50,7 +67,7 @@ const STATUTS_AUTORISES = new Map([
   ["en cours", "en cours"],
 ]);
 
-const IONO_RE = /^(sodium|potassium|chlore|co2 total|bicarbonates?|hco3|reserve alcaline|trou anionique|calcium|phosphore|magnesium|uree|creatinine|formule ckd\s*-?\s*epi|dfg|interpretation irc|osmolarite)/;
+const IONO_RE = /^(sodium|potassium|chlore|co2 total|bicarbonates?|hco3|reserve alcaline|trou anionique|calcium|phosphore|magnesium|uree|osmolarite)/;
 const GDS_RE = /^(ph|paco2|pao2|pco2|po2|sao2|lactates?)\b/;
 
 // Correspondance entre libellés CyberLab (normalisés) et noms utilisés dans les fiches W / Modèle hospit / Normes biologiques
@@ -346,6 +363,32 @@ function parseOrderHeader(th) {
   return { date, time, status, label };
 }
 
+function arrondirSiDeuxChiffres(val) {
+  const m = String(val || "").match(/^([<>≤≥]?\s*-?)(\d{2,})[.,](\d+)(\s*(?:[▲▼*])?)$/);
+  if (!m) return val;
+  const rounded = Math.round(Number(`${m[2]}.${m[3]}`));
+  return `${m[1]}${rounded}${m[4]}`;
+}
+
+function normaliserValeur(val, labelFinal) {
+  if (!val) return "";
+  const n = norm(val);
+  if (/^\(?\s*non\s*applicable\s*\)?(?:\s*[▲▼*])?$/.test(n)) return "";
+  if (/^\(?\s*en\s*cours\b/.test(n)) return "⏳";
+  if (labelFinal === "ECBU" && /^urines?\s*-\s*tube\s*borate\b/.test(n)) return "⏳";
+  if (labelFinal === "Hémocultures" && /^hemocultures?\s*-\s*ponction\b/.test(n)) return "⏳";
+  if (/^traitement\s*:?$/.test(norm(labelFinal)) && /pas de\s+(?:tt|traitement)\s+anticoagulant/.test(n)) return "";
+  return arrondirSiDeuxChiffres(val);
+}
+
+function estGlycemieMmol(label, unit) {
+  const n = norm(label);
+  const u = norm(unit);
+  const mPar = n.match(/^(.*?)\s*\(([^)]*)\)$/);
+  const base = mPar ? mPar[1].trim() : n;
+  const par = mPar ? mPar[2].trim() : "";
+  return (base === "glucose" || base === "glycemie") && (u === "mmol/l" || par === "mmol/l");
+}
 function extractResultCell(td) {
   if (!td) return "";
   const valueTd = td.querySelector("td.value");
@@ -532,25 +575,50 @@ function parseCyberLabHtml(raw, opts = {}) {
     if (estExcluListe(currentSection, SECTIONS_EXCLUES)) continue;
 
     let label = extractLabel(entry.testTd);
-    if (estLibelleExclu(label)) continue;
+    if (estLibelleExclu(label)) {
+      lastKeptLabel = "";
+      continue;
+    }
 
     const unit = extractUnit(entry.unitTd);
-    if (estPourcentageFormule(label, unit)) continue;
     if (norm(label) === "soit" && lastKeptLabel) {
       label = unit ? `${lastKeptLabel} (${unit})` : `${lastKeptLabel} (conv.)`;
     }
+    const rawBase = label.replace(/\s*\([^)]*\)$/, "").trim() || label;
+    if (estPourcentageFormule(label, unit) || estGlycemieMmol(label, unit)) {
+      lastKeptLabel = rawBase;
+      continue;
+    }
+    const labelFinal = harmoniserLibelle(label, unit);
 
-    const values = orders.map((_, idx) => extractResultCell(entry.resultTds[idx]));
-    if (!values.some(Boolean)) continue;
+    const values = orders.map((_, idx) => normaliserValeur(extractResultCell(entry.resultTds[idx]), labelFinal));
+    if (!values.some(Boolean)) {
+      lastKeptLabel = rawBase;
+      continue;
+    }
 
-    lastKeptLabel = label.replace(/\s*\([^)]*\)$/, "").trim() || label;
+    lastKeptLabel = rawBase;
+    const emoji = emojiPour(currentDiscipline, label);
+    const key = `${emoji}|${norm(labelFinal)}|${norm(unit)}`;
+    const existing = observations.find(
+      (o) =>
+        o._key === key &&
+        o.values.every((v, idx) => !v || !values[idx] || v === values[idx])
+    );
+    if (existing) {
+      for (let idx = 0; idx < existing.values.length; idx++) {
+        if (!existing.values[idx] && values[idx]) existing.values[idx] = values[idx];
+      }
+      continue;
+    }
     observations.push({
+      _key: key,
       discipline: currentDiscipline.split(" - ")[0].trim(),
       section: currentSection,
-      label: harmoniserLibelle(label, unit),
+      label: labelFinal,
       unit,
       values,
-      emoji: emojiPour(currentDiscipline, label),
+      emoji,
     });
   }
 
@@ -597,7 +665,7 @@ function formatMarkdown(data) {
   const headers = [
     "Examen",
     "Unité",
-    ...data.orders.map((o) => (o.status === "partiel" ? `${o.label} (partiel)` : o.label)),
+    ...data.orders.map((o) => o.label),
   ];
   const sep = headers.map(() => "---");
   const lines = [
@@ -786,6 +854,7 @@ CyberLabPlugin._test = {
   companionFilesDir,
   emojiPour,
   harmoniserLibelle,
+  arrondirSiDeuxChiffres,
 };
 
 module.exports = CyberLabPlugin;
