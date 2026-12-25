@@ -715,16 +715,60 @@ td.bio-haut {
 
 .oh-img-crop-overlay {
   position: absolute;
-  pointer-events: none;
+  box-sizing: border-box;
+  background: transparent;
   border: 2px solid var(--interactive-accent);
   box-shadow: 0 0 0 9999px #000;
+  pointer-events: none;
+  touch-action: none;
   z-index: 3;
 }
+
+.oh-img-crop-overlay.is-editable {
+  pointer-events: auto;
+  cursor: move;
+}
+
+.oh-img-crop-overlay .oh-img-handle {
+  position: absolute;
+  display: none;
+  background: transparent;
+  touch-action: none;
+  z-index: 4;
+}
+
+.oh-img-crop-overlay.is-editable .oh-img-handle {
+  display: block;
+}
+
+/* Bords */
+.oh-img-handle.is-n { top: -6px; left: 8px; right: 8px; height: 12px; cursor: ns-resize; }
+.oh-img-handle.is-s { bottom: -6px; left: 8px; right: 8px; height: 12px; cursor: ns-resize; }
+.oh-img-handle.is-w { left: -6px; top: 8px; bottom: 8px; width: 12px; cursor: ew-resize; }
+.oh-img-handle.is-e { right: -6px; top: 8px; bottom: 8px; width: 12px; cursor: ew-resize; }
+
+/* Coins visibles et faciles à saisir */
+.oh-img-handle.is-nw,
+.oh-img-handle.is-ne,
+.oh-img-handle.is-sw,
+.oh-img-handle.is-se {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--interactive-accent);
+  border: 2px solid #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+}
+
+.oh-img-handle.is-nw { top: -7px; left: -7px; cursor: nwse-resize; }
+.oh-img-handle.is-ne { top: -7px; right: -7px; cursor: nesw-resize; }
+.oh-img-handle.is-sw { bottom: -7px; left: -7px; cursor: nesw-resize; }
+.oh-img-handle.is-se { bottom: -7px; right: -7px; cursor: nwse-resize; }
 
 .oh-img-draft {
   position: absolute;
   pointer-events: none;
-  z-index: 4;
+  z-index: 5;
 }
 
 .oh-img-draft.is-mask {
@@ -732,6 +776,7 @@ td.bio-haut {
 }
 
 .oh-img-draft.is-crop {
+  background: transparent;
   border: 2px dashed var(--interactive-accent);
   box-shadow: 0 0 0 9999px #000;
 }

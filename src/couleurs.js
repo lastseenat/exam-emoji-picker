@@ -160,7 +160,7 @@ function sexeDeLaNote(text) {
 // Microbiologie (☣️) et prélèvements (🫙) : résultat positif ? D'après le texte de la case :
 // « positif », un « + » (covid+, ++), « présence », ou un germe nommé sans négation. Pas « négatif », « stérile »…
 const NEGATION = /\bneg|negati|absen|sterile|pas de|aucun/;
-const POSITIF = /positi|presence|\+/;
+const POSITIF = /positi|presence|\+|➕/;
 const GERME = /e\.? ?coli|escherichia|staph|strepto|pneumocoque|klebsiella|pseudomonas|enterocoque|enterobact|proteus|serratia|candida|aspergill|bgn|cgp|bacille|legionell|clostridi|covid|sars|grippe|influenza|vrs/;
 function positif(texte) {
   const s = (texte || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();

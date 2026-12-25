@@ -304,12 +304,16 @@ function estLibelleExclu(libelle) {
   return LIBELLES_EXCLUS.some((re) => re.test(n));
 }
 
+const COAG_RE = /^(tp|inr|tca|temps de quick|taux de prothrombine|fibrinogene|taux de fibrinogene|d-?dimeres?|facteur (ii|v|vii|viii|ix|x|xi|xii)|antithrombine|activite anti-?xa)\b/;
+const UN_DECIMAL_LABELS = new Set(["GB", "PNN", "Éosinophiles", "Basophiles", "Lymphocytes", "Monocytes"]);
+
 function emojiPour(discipline, label) {
   const d = norm(discipline);
   const l = norm(label);
   if (GDS_RE.test(l) || d.includes("gaz du sang")) return "🫁";
+  if (d.includes("coagul") || COAG_RE.test(l)) return "🩹";
   if (IONO_RE.test(l)) return "🧂";
-  if (d.includes("hemato") || d.includes("coagul") || d.includes("cytolog")) return "🩸";
+  if (d.includes("hemato") || d.includes("cytolog")) return "🩸";
   if (d.includes("bacterio") || d.includes("viro") || d.includes("microbio") || d.includes("mycol") || d.includes("parasit")) return "☣️";
   if (d.includes("immuno")) return "🔬";
   return "🧪";
@@ -363,6 +367,13 @@ function parseOrderHeader(th) {
   return { date, time, status, label };
 }
 
+function arrondirUnDecimal(val) {
+  const m = String(val || "").match(/^([<>≤≥]?\s*-?)(\d+)[.,](\d+)(\s*(?:[▲▼*])?)$/);
+  if (!m) return val;
+  const rounded = Math.round(Number(`${m[2]}.${m[3]}`) * 10) / 10;
+  return `${m[1]}${rounded}${m[4]}`;
+}
+
 function arrondirSiDeuxChiffres(val) {
   const m = String(val || "").match(/^([<>≤≥]?\s*-?)(\d{2,})[.,](\d+)(\s*(?:[▲▼*])?)$/);
   if (!m) return val;
@@ -376,9 +387,12 @@ function normaliserValeur(val, labelFinal) {
   if (/^\(?\s*non\s*applicable\s*\)?(?:\s*[▲▼*])?$/.test(n)) return "";
   if (/^\(?\s*en\s*cours\b/.test(n)) return "⏳";
   if (/^\(?\s*demandee?s?\s*\)?(?:\s*[▲▼*])?$/.test(n)) return "⏳";
+  if (/^negati(f|ve)$/.test(n)) return "➖";
+  if (/^positi(f|ve)$/.test(n)) return "➕";
   if (labelFinal === "ECBU" && /^urines?\s*-\s*tube\s*borate\b/.test(n)) return "⏳";
   if (labelFinal === "Hémocultures" && /^hemocultures?\s*-\s*ponction\b/.test(n)) return "⏳";
   if (/^traitement\s*:?$/.test(norm(labelFinal)) && /pas de\s+(?:tt|traitement)\s+anticoagulant/.test(n)) return "";
+  if (UN_DECIMAL_LABELS.has(labelFinal)) return arrondirUnDecimal(val);
   return arrondirSiDeuxChiffres(val);
 }
 
@@ -853,6 +867,7 @@ CyberLabPlugin._test = {
   emojiPour,
   harmoniserLibelle,
   arrondirSiDeuxChiffres,
+  arrondirUnDecimal,
   formaterDateEntete,
 };
 

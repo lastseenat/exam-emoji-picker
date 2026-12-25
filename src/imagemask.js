@@ -141,7 +141,7 @@ class ImageMaskEditor extends Modal {
     const root = this.contentEl;
     this.bar = root.createDiv({ cls: "oh-img-bar" });
     this.status = root.createDiv({ cls: "oh-img-status" });
-    this.frame = root.createDiv({ cls: "oh-sheet oh-img-sheet" });
+    this.frame = root.createDiv({ cls: "oh-img-sheet" });
     this.status.textContent = "Chargement…";
 
     try {
@@ -186,6 +186,11 @@ class ImageMaskEditor extends Modal {
 
     const cropOverlay = stage.createDiv({ cls: "oh-img-crop-overlay" });
     cropOverlay.style.display = "none";
+    const handles = ["n", "s", "e", "w", "nw", "ne", "sw", "se"];
+    const handleEls = {};
+    for (const dir of handles) {
+      handleEls[dir] = cropOverlay.createDiv({ cls: `oh-img-handle is-${dir}`, attr: { "data-dir": dir } });
+    }
     const draft = stage.createDiv({ cls: "oh-img-draft" });
     draft.style.display = "none";
 
@@ -224,6 +229,7 @@ class ImageMaskEditor extends Modal {
       this.mode = next;
       modeMaskBtn.classList.toggle("is-active", next === "mask");
       modeCropBtn.classList.toggle("is-active", next === "crop");
+      cropOverlay.classList.toggle("is-editable", next === "crop");
       updateStatus();
     };
 
@@ -232,7 +238,9 @@ class ImageMaskEditor extends Modal {
       const info = dims ? ` · Rognage ${dims.w}×${dims.h} px` : ` · ${this.decoded.width}×${this.decoded.height} px`;
       const action =
         this.mode === "crop"
-          ? "Tracez la zone à garder."
+          ? this.crop
+            ? "Déplacez le cadre ou ses bords, ou retracez."
+            : "Tracez la zone à garder."
           : "Tracez vos carrés noirs.";
       this.status.textContent = `${this.file.name}${info} — ${action} Modification définitive à l'enregistrement (métadonnées supprimées).`;
     };
@@ -245,11 +253,15 @@ class ImageMaskEditor extends Modal {
     };
 
     let start = null;
+    let cropDrag = null;
+    const minW = () => 8 / canvas.width;
+    const minH = () => 8 / canvas.height;
+    const clamp01 = (v) => Math.max(0, Math.min(1, v));
     const point = (e) => {
       const rect = canvas.getBoundingClientRect();
       return [
-        Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)),
-        Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)),
+        clamp01((e.clientX - rect.left) / rect.width),
+        clamp01((e.clientY - rect.top) / rect.height),
       ];
     };
     const boxFrom = (e) => {
@@ -257,6 +269,50 @@ class ImageMaskEditor extends Modal {
       const [a, b] = start;
       return [Math.min(a, x), Math.min(b, y), Math.max(a, x), Math.max(b, y)];
     };
+
+    // Déplacement du cadre de rognage ou redimensionnement par ses 4 bords / 4 coins
+    cropOverlay.onpointerdown = (e) => {
+      if (this.saving || this.mode !== "crop" || !this.crop || !e.isPrimary || e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const dir = e.target?.dataset?.dir || "move";
+      cropDrag = { dir, startPt: point(e), orig: [...this.crop] };
+      cropOverlay.setPointerCapture(e.pointerId);
+    };
+    cropOverlay.onpointermove = (e) => {
+      if (!cropDrag || !e.isPrimary) return;
+      const [x, y] = point(e);
+      const [sx, sy] = cropDrag.startPt;
+      const dx = x - sx;
+      const dy = y - sy;
+      let [x1, y1, x2, y2] = cropDrag.orig;
+      const mw = Math.min(1, minW());
+      const mh = Math.min(1, minH());
+
+      if (cropDrag.dir === "move") {
+        const w = x2 - x1;
+        const h = y2 - y1;
+        x1 = Math.max(0, Math.min(1 - w, x1 + dx));
+        y1 = Math.max(0, Math.min(1 - h, y1 + dy));
+        x2 = x1 + w;
+        y2 = y1 + h;
+      } else {
+        if (cropDrag.dir.includes("w")) x1 = Math.max(0, Math.min(x2 - mw, x1 + dx));
+        if (cropDrag.dir.includes("e")) x2 = Math.min(1, Math.max(x1 + mw, x2 + dx));
+        if (cropDrag.dir.includes("n")) y1 = Math.max(0, Math.min(y2 - mh, y1 + dy));
+        if (cropDrag.dir.includes("s")) y2 = Math.min(1, Math.max(y1 + mh, y2 + dy));
+      }
+
+      this.crop = [x1, y1, x2, y2];
+      placeRect(cropOverlay, this.crop);
+      updateStatus();
+    };
+    const endCropDrag = () => {
+      cropDrag = null;
+      update();
+    };
+    cropOverlay.onpointerup = endCropDrag;
+    cropOverlay.onlostpointercapture = endCropDrag;
 
     canvas.onpointerdown = (e) => {
       if (this.saving || !e.isPrimary || e.button !== 0) return;
@@ -280,9 +336,7 @@ class ImageMaskEditor extends Modal {
       draft.style.display = "none";
       const [x1, y1, x2, y2] = coords;
       // Ignorer un simple clic accidentel (moins de 3 px)
-      const minW = 3 / canvas.width;
-      const minH = 3 / canvas.height;
-      if (x2 - x1 < minW || y2 - y1 < minH) return;
+      if (x2 - x1 < 3 / canvas.width || y2 - y1 < 3 / canvas.height) return;
 
       if (this.mode === "crop") {
         this.crop = coords;
