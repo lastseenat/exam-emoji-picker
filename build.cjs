@@ -15,6 +15,7 @@ const MODULES = [
   ["tricr", "Tri des CR par date ou par type (émoji)"],
   ["titres", "Boutons à droite des titres Antécédents, Traitement et CR"],
   ["lu", "Bouton « Lu » : range une question d'analyse dans la note Questions de la semaine"],
+  ["questions", "Vue Questions d'analyse : liste toutes les questions numérotées dans l'ordre avec le bouton Lu"],
   ["effaceur", "Bouton Effacer : retire de la note les termes de la note SCRIPT"],
   ["pdfmd", "PDF vers Markdown : bouton sur les PDF ouverts, clic droit et commande"],
   ["videraclasser", "Bouton Vider À classer : vide les notes Markdown du dossier À classer après confirmation"],
@@ -22,7 +23,7 @@ const MODULES = [
   ["imagemask", "Images : rognage et masquage définitif par carrés noirs (réencodage sans métadonnées)"],
   ["fusionbio", "Biologie : fusion de deux tableaux d'examens sans doublons et remplacement des sabliers"],
 ];
-const STYLES = ["copier", "examens", "tableaux", "cellules-fusionnees", "details-examen-conditionnels", "filtres", "pastilles", "couleurs", "lu", "pdfmd", "videraclasser", "imagemask", "fusionbio"];
+const STYLES = ["copier", "examens", "tableaux", "cellules-fusionnees", "details-examen-conditionnels", "filtres", "pastilles", "couleurs", "lu", "questions", "pdfmd", "videraclasser", "imagemask", "fusionbio"];
 
 const src = (file) => fs.readFileSync(path.join(__dirname, "src", file), "utf8").replace(/\r\n/g, "\n");
 
