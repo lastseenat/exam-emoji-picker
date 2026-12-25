@@ -8782,7 +8782,7 @@ const FORMULE_COURT = new Map([
   ["reticulocytes", "Réticulocytes"],
 ]);
 
-const FORMULE_LEUCOCYTAIRE_RE = /^(polynucleaires (neutrophiles|eosinophiles|basophiles)|lymphocytes|monocytes)$/;
+const FORMULE_LEUCOCYTAIRE_RE = /^(polynucleaires (neutrophiles|eosinophiles|basophiles)|lymphocytes|monocytes|reticulocytes)$/;
 
 function estPourcentageFormule(label, unit) {
   const n = norm(label);
