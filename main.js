@@ -8625,6 +8625,7 @@ const LIBELLES_EXCLUS = [
   /^reference\b/,
   /^commentaire general\b/,
   /^commentaire biotine$/,
+  /^commentaire ckd\s*-?\s*epi\b/,
   /^identit/,
   /\bipp\b/,
   /^nom$/,
@@ -8639,7 +8640,7 @@ const STATUTS_AUTORISES = new Map([
   ["en cours", "en cours"],
 ]);
 
-const IONO_RE = /^(sodium|potassium|chlore|co2 total|bicarbonates?|hco3|reserve alcaline|trou anionique|calcium|phosphore|magnesium|uree|creatinine|formule ckd\s*-?\s*epi|commentaire ckd\s*-?\s*epi|dfg|interpretation irc|osmolarite)/;
+const IONO_RE = /^(sodium|potassium|chlore|co2 total|bicarbonates?|hco3|reserve alcaline|trou anionique|calcium|phosphore|magnesium|uree|creatinine|formule ckd\s*-?\s*epi|dfg|interpretation irc|osmolarite)/;
 const GDS_RE = /^(ph|paco2|pao2|pco2|po2|sao2|lactates?)\b/;
 
 // Correspondance entre libellés CyberLab (normalisés) et noms utilisés dans les fiches W / Modèle hospit / Normes biologiques
@@ -8781,6 +8782,17 @@ const FORMULE_COURT = new Map([
   ["reticulocytes", "Réticulocytes"],
 ]);
 
+const FORMULE_LEUCOCYTAIRE_RE = /^(polynucleaires (neutrophiles|eosinophiles|basophiles)|lymphocytes|monocytes)$/;
+
+function estPourcentageFormule(label, unit) {
+  const n = norm(label);
+  const u = norm(unit);
+  const mPar = n.match(/^(.*?)\s*\(([^)]*)\)$/);
+  const base = mPar ? mPar[1].trim() : n;
+  const par = mPar ? mPar[2].trim() : "";
+  return FORMULE_LEUCOCYTAIRE_RE.test(base) && (u === "%" || par === "%");
+}
+
 function harmoniserLibelle(label, unit) {
   const n = norm(label);
   const u = norm(unit);
@@ -8920,7 +8932,7 @@ function parseOrderHeader(th) {
   const statusEl = th.querySelector(".status");
   const statusNorm = statusEl ? norm(statusEl.textContent || "") : "";
   const status = STATUTS_AUTORISES.get(statusNorm) || "";
-  const label = [date, time].filter(Boolean).join(" ") || "Date inconnue";
+  const label = date || "Date inconnue";
   return { date, time, status, label };
 }
 
@@ -9113,6 +9125,7 @@ function parseCyberLabHtml(raw, opts = {}) {
     if (estLibelleExclu(label)) continue;
 
     const unit = extractUnit(entry.unitTd);
+    if (estPourcentageFormule(label, unit)) continue;
     if (norm(label) === "soit" && lastKeptLabel) {
       label = unit ? `${lastKeptLabel} (${unit})` : `${lastKeptLabel} (conv.)`;
     }
