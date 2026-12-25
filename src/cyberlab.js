@@ -315,7 +315,7 @@ function emojiPour(discipline, label) {
   const d = norm(discipline);
   const l = norm(label);
   if (GDS_RE.test(l) || d.includes("gaz du sang")) return "🫁";
-  if (d.includes("coagul") || COAG_RE.test(l)) return "⏱️";
+  if (d.includes("coagul") || COAG_RE.test(l)) return "🔴";
   if (IONO_RE.test(l)) return "🧂";
   if (d.includes("hemato") || d.includes("cytolog")) return "🩸";
   if (d.includes("bacterio") || d.includes("viro") || d.includes("microbio") || d.includes("mycol") || d.includes("parasit")) return "☣️";
