@@ -3056,6 +3056,7 @@ const texteDe = (el) => {
   return t;
 };
 const textOf = (cell) => texteDe(cell).replace(INVISIBLES, "").trim();
+const isColUnite = (s) => (s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim() === "unite";
 // Ligne d'en-tête : celle du thead, sinon la première ligne qui a des cases (Sheets Extended 1.x met des lignes vides en tête)
 const enteteDe = (table) => table.querySelector("thead tr") || [...table.rows].find((r) => r.cells.length) || null;
 // Lignes du corps : toutes les lignes hors en-tête, qu'elles soient dans un tbody ou non (Sheets Extended 2.x)
@@ -3103,6 +3104,7 @@ function masquerColonnesVides(table, rows, vide) {
   const headCells = [...head.children];
   const examIdx = headCells.findIndex((c) => textOf(c) === "Examen");
   if (examIdx < 0) return;
+  const unitIdx = headCells.findIndex((c, i) => i > examIdx && isColUnite(textOf(c)));
   const full = headCells.length;
   const isSource = !!table.closest(".markdown-source-view");
   const cellAt = (tr, col) => {
@@ -3122,6 +3124,7 @@ function masquerColonnesVides(table, rows, vide) {
     if (r === vide) continue;
     const vis = r.tr.style.display !== "none";
     for (let col = examIdx + 1; col < full; col++) {
+      if (col === unitIdx) continue;
       const c = cellAt(r.tr, col);
       const txt = c ? textOf(c) : "";
       if (txt && txt !== "^" && txt !== "<") {
@@ -3132,16 +3135,18 @@ function masquerColonnesVides(table, rows, vide) {
   }
   const hide = new Array(full).fill(false);
   for (let col = examIdx + 1; col < full; col++) {
+    if (col === unitIdx) continue;
     hide[col] = !hasVisible[col] && (!isSource || hasAny[col]);
   }
-  if (hide.slice(examIdx + 1).every(Boolean)) hide.fill(false);
+  const dateHide = hide.filter((_, col) => col > examIdx && col !== unitIdx);
+  if (dateHide.length && dateHide.every(Boolean)) hide.fill(false);
   headCells.forEach((c, col) => {
-    if (col > examIdx) c.style.display = hide[col] ? "none" : "";
+    if (col > examIdx) c.style.display = col === unitIdx || !hide[col] ? "" : "none";
   });
   for (const r of rows) {
     for (let col = examIdx + 1; col < full; col++) {
       const c = cellAt(r.tr, col);
-      if (c) c.style.display = hide[col] ? "none" : "";
+      if (c) c.style.display = col === unitIdx || !hide[col] ? "" : "none";
     }
   }
   // Garder le bouton + sur la dernière colonne date visible
@@ -3149,7 +3154,7 @@ function masquerColonnesVides(table, rows, vide) {
   if (plusBtn) {
     let lastVis = headCells[full - 1];
     for (let col = full - 1; col > examIdx; col--) {
-      if (!hide[col]) { lastVis = headCells[col]; break; }
+      if (col !== unitIdx && !hide[col]) { lastVis = headCells[col]; break; }
     }
     if (lastVis && plusBtn.parentElement !== lastVis) lastVis.append(plusBtn);
   }
@@ -3844,7 +3849,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
     this.addColonneButton(headCells[headCells.length - 1], path);
     headCells.forEach((cell, i) => {
       // Rang de la colonne relu au clic : une date insérée plus tard ne décale pas les boutons
-      if (i > ex && textOf(cell)) copyButton(cell, (ls) => bioText(ls, [...cell.parentElement.children].indexOf(cell)), this.app, path);
+      if (i > ex && !isColUnite(textOf(cell)) && textOf(cell)) copyButton(cell, (ls) => bioText(ls, [...cell.parentElement.children].indexOf(cell)), this.app, path);
     });
   }
 
@@ -4186,7 +4191,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
   }
 };
 
-module.exports._test = { marquerArretes, copyButton, PARTIES, antecedentCase, ligneAntecedent, categorize, corpsDe, texteDe, jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };
+module.exports._test = { marquerArretes, copyButton, PARTIES, antecedentCase, ligneAntecedent, categorize, corpsDe, texteDe, masquerColonnesVides, jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };
 
   return module.exports;
 })();
@@ -4932,6 +4937,7 @@ module.exports = class CouleursPlugin extends Plugin {
     const hc = [...head.cells];
     const ex = hc.findIndex((c) => (c.textContent || "").replace(/[​⁠﻿]/g, "").trim() === "Examen");
     if (ex < 0) return;
+    const unitCol = hc.findIndex((c, idx) => idx > ex && cle((c.textContent || "").replace(/[​⁠﻿]/g, "")) === "unite");
     const sexe = this.sexeDe(path);
     const full = hc.reduce((s, c) => s + (c.colSpan || 1), 0);
     let cat = ""; // catégorie de la ligne : premier émoji trouvé, sinon celle du dessus (cases fusionnées)
@@ -4960,7 +4966,7 @@ module.exports = class CouleursPlugin extends Plugin {
       const ok = n && !(unite && n.unite && cleUnite(unite) !== cleUnite(n.unite));
       const [min, max] = ok ? bornes(n, sexe) : [null, null];
       cells.forEach((c, j) => {
-        const v = j <= i ? "" : ok ? niveau(c.textContent, min, max) : micro && positif(c.textContent) ? "haut" : "";
+        const v = j <= i || (unitCol >= 0 && j === i + (unitCol - ex)) ? "" : ok ? niveau(c.textContent, min, max) : micro && positif(c.textContent) ? "haut" : "";
         c.classList.toggle("bio-bas", v === "bas");
         c.classList.toggle("bio-haut", v === "haut");
       });
@@ -8568,8 +8574,629 @@ module.exports._test={preparer,appliquer,ancien,estDansAClasser,ConfirmationVide
   return module.exports;
 })();
 
+// ===== CyberLab : convertit les exports HTML CyberLab en note Markdown anonymisée (src/cyberlab.js) =====
+const module_cyberlab = (function () {
+  const module = { exports: {} };
+const { Notice, Plugin, TFile, TFolder, normalizePath } = require("obsidian");
+
+// Convertit localement un export HTML CyberLab (page rendue 6 tables .rcTable ou code source brut 1 table .rcTable)
+// en note Markdown anonymisée (liste blanche stricte), avec dates + heures exactes et unités, sans bornes.
+// Déplace ensuite le fichier source (.html/.htm/.txt) et son dossier compagnon éventuel <nom>_files/ vers la corbeille Obsidian.
+
+const INVISIBLES = /[\u200b\u200c\u200d\ufeff]/g;
+const EXTENSIONS_SOURCE = new Set(["html", "htm", "txt"]);
+const DELAI_CREATION_MS = 1500;
+
+const DISCIPLINES_EXCLUES = [
+  "documents",
+  "cr patient",
+  "non conformite",
+  "renseignements",
+];
+
+const SECTIONS_EXCLUES = [
+  "cr patient",
+  "non conformite",
+  "renseignements",
+  "dossier patient",
+];
+
+const LIBELLES_EXCLUS = [
+  /^compte rendu pdf\b/,
+  /^date et heure de debut d['’]examen$/,
+  /^preleveur\b/,
+  /^tubes? surnumeraires?\b/,
+  /^rens\.?\s*analyses?\b/,
+  /^renseignements?\b/,
+  /^nom de machine$/,
+  /^operateur$/,
+  /^valeur de reference$/,
+  /^reference\b/,
+  /^commentaire general\b/,
+  /^commentaire biotine$/,
+  /^identit/,
+  /\bipp\b/,
+  /^nom$/,
+  /^prenom$/,
+  /^telephone$/,
+  /^date de naissance$/,
+];
+
+const STATUTS_AUTORISES = new Map([
+  ["partiel", "partiel"],
+  ["final", "final"],
+  ["en cours", "en cours"],
+]);
+
+const IONO_RE = /^(sodium|potassium|chlore|co2 total|bicarbonates?|hco3|reserve alcaline|trou anionique|calcium|phosphore|magnesium|uree|creatinine|formule ckd\s*-?\s*epi|dfg|interpretation irc|osmolarite)/;
+const GDS_RE = /^(ph|paco2|pao2|pco2|po2|sao2|lactates?)\b/;
+
+function norm(s) {
+  return String(s || "")
+    .replace(INVISIBLES, "")
+    .replace(/\u00a0/g, " ")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function cleanText(s) {
+  return String(s || "")
+    .replace(INVISIBLES, "")
+    .replace(/\u00a0/g, " ")
+    .replace(/[ \t\r]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{2,}/g, "\n")
+    .trim();
+}
+
+function cleanInline(s) {
+  return cleanText(s).replace(/\n+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function textWithBreaks(el) {
+  if (!el) return "";
+  const clone = el.cloneNode(true);
+  clone.querySelectorAll("script, style, .rcTooltipColumn, .flags").forEach((n) => n.remove());
+  clone.querySelectorAll("br").forEach((br) => br.replaceWith("\n"));
+  return cleanText(clone.textContent || "");
+}
+
+function mdCell(s) {
+  return cleanText(s)
+    .replace(/\|/g, "\\|")
+    .replace(/\n/g, "<br>");
+}
+
+function isCyberLabHtml(raw) {
+  if (!raw || typeof raw !== "string") return false;
+  if (!/<table\b[^>]*class=["'][^"']*\brcTable\b/i.test(raw)) return false;
+  return (
+    /ResultConsultation/i.test(raw) ||
+    /sampleCollectionTime/i.test(raw) ||
+    (/\brow-observation\b/i.test(raw) && /\bcolumn-test\b/i.test(raw))
+  );
+}
+
+function estExcluListe(texte, motifs) {
+  const n = norm(texte);
+  return !!n && motifs.some((m) => n.includes(m));
+}
+
+function estLibelleExclu(libelle) {
+  const n = norm(libelle);
+  if (!n) return true;
+  return LIBELLES_EXCLUS.some((re) => re.test(n));
+}
+
+function emojiPour(discipline, label) {
+  const d = norm(discipline);
+  const l = norm(label);
+  if (GDS_RE.test(l) || d.includes("gaz du sang")) return "🫁";
+  if (IONO_RE.test(l)) return "🧂";
+  if (d.includes("hemato") || d.includes("coagul") || d.includes("cytolog")) return "🩸";
+  if (d.includes("bacterio") || d.includes("viro") || d.includes("microbio") || d.includes("mycol") || d.includes("parasit")) return "☣️";
+  if (d.includes("immuno")) return "🔬";
+  return "🧪";
+}
+
+function directRows(table, section) {
+  if (!table) return [];
+  const rows = [];
+  for (const child of table.children) {
+    const tag = child.tagName.toLowerCase();
+    if (section && tag === section) {
+      for (const tr of child.children) {
+        if (tr.tagName.toLowerCase() === "tr") rows.push(tr);
+      }
+    } else if (!section && (tag === "thead" || tag === "tbody" || tag === "tfoot")) {
+      for (const tr of child.children) {
+        if (tr.tagName.toLowerCase() === "tr") rows.push(tr);
+      }
+    } else if (!section && tag === "tr") {
+      rows.push(child);
+    }
+  }
+  return rows;
+}
+
+function directCells(tr) {
+  return [...tr.children].filter((c) => {
+    const t = c.tagName.toLowerCase();
+    return t === "td" || t === "th";
+  });
+}
+
+function hasClass(el, cls) {
+  return !!(el && el.classList && el.classList.contains(cls));
+}
+
+function parseOrderHeader(th) {
+  const timeEl = th.querySelector(".sampleCollectionTime");
+  const rawTime = timeEl ? cleanInline(textWithBreaks(timeEl)) : "";
+  const mTime = rawTime.match(/(\d{2}\/\d{2}\/\d{4})(?:\s+(\d{2}:\d{2}))?/);
+  let date = "";
+  let time = "";
+  if (mTime) {
+    date = mTime[1];
+    time = mTime[2] || "";
+  }
+  const statusEl = th.querySelector(".status");
+  const statusNorm = statusEl ? norm(statusEl.textContent || "") : "";
+  const status = STATUTS_AUTORISES.get(statusNorm) || "";
+  const label = [date, time].filter(Boolean).join(" ") || "Date inconnue";
+  return { date, time, status, label };
+}
+
+function extractResultCell(td) {
+  if (!td) return "";
+  const valueTd = td.querySelector("td.value");
+  const target = valueTd || td;
+
+  // Ignorer les liens qui pointent explicitement vers un PDF (nom de fichier contenant souvent le numéro de dossier)
+  const anchors = [...target.querySelectorAll("a")];
+  if (anchors.length > 0 && anchors.every((a) => /\.pdf$/i.test((a.getAttribute("title") || "").trim()) || /\.pdf$/i.test((a.textContent || "").trim()))) {
+    return "";
+  }
+
+  let val = textWithBreaks(target);
+  if (!val) return "";
+
+  let flag = "";
+  if (valueTd) {
+    if (valueTd.classList.contains("highflag")) flag = "▲";
+    else if (valueTd.classList.contains("lowflag")) flag = "▼";
+    else if (valueTd.classList.contains("unknownflag")) flag = "*";
+  }
+  if (!flag) {
+    if (td.querySelector(".fa-long-arrow-alt-up, .observation.high")) flag = "▲";
+    else if (td.querySelector(".fa-long-arrow-alt-down, .observation.low")) flag = "▼";
+    else if (td.querySelector(".fa-asterisk")) flag = "*";
+  }
+
+  // Drapeau placé après la valeur pour rester compatible avec la coloration de src/couleurs.js
+  return flag ? `${val} ${flag}` : val;
+}
+
+function extractLabel(td) {
+  if (!td) return "";
+  const lbl = td.querySelector("label.description-text");
+  if (lbl) return cleanInline(textWithBreaks(lbl));
+  const desc = td.querySelector(".description");
+  if (desc) return cleanInline(textWithBreaks(desc));
+  return cleanInline(textWithBreaks(td));
+}
+
+function extractUnit(td) {
+  if (!td) return "";
+  return cleanInline(textWithBreaks(td));
+}
+
+function rowKind(tr) {
+  if (hasClass(tr, "row-discipline")) return "discipline";
+  if (hasClass(tr, "row-section")) return "section";
+  if (hasClass(tr, "row-observation")) return "observation";
+  return "";
+}
+
+function locateTables(doc) {
+  const rcTables = [...doc.querySelectorAll("table.rcTable")];
+  if (!rcTables.length) throw new Error("Tableau CyberLab (.rcTable) introuvable");
+
+  // Mode B : code source HTML brut (une seule table complète, ex. 1.txt)
+  const unified = rcTables.find((t) => {
+    const h = directRows(t, "thead")[0];
+    if (!h) return false;
+    const cells = directCells(h);
+    return cells.some((c) => hasClass(c, "column-test")) && cells.some((c) => hasClass(c, "column-result"));
+  });
+  if (unified) return { mode: "unified", table: unified };
+
+  // Mode A : page rendue par le navigateur (6 sous-tables synchronisées : test, résultats, bornes/unités)
+  const testHead = rcTables.find((t) => {
+    const h = directRows(t, "thead")[0];
+    return h && directCells(h).some((c) => hasClass(c, "column-test"));
+  });
+  const testBody = rcTables.find((t) => {
+    const rows = directRows(t, "tbody");
+    return rows.length > 0 && rows.some((r) => directCells(r).some((c) => hasClass(c, "column-test")));
+  });
+  const resHead = rcTables.find((t) => {
+    const h = directRows(t, "thead")[0];
+    return h && directCells(h).some((c) => hasClass(c, "column-result"));
+  });
+  const resBody = rcTables.find((t) => {
+    const rows = directRows(t, "tbody");
+    return rows.length > 0 && rows.some((r) => directCells(r).some((c) => hasClass(c, "column-result")));
+  });
+  const metaHead = rcTables.find((t) => {
+    const h = directRows(t, "thead")[0];
+    return h && directCells(h).some((c) => hasClass(c, "column-unit") || hasClass(c, "column-norm"));
+  });
+  const metaBody = rcTables.find((t) => {
+    const rows = directRows(t, "tbody");
+    return rows.length > 0 && rows.some((r) => directCells(r).some((c) => hasClass(c, "column-unit") || hasClass(c, "column-norm")));
+  });
+
+  if (!testBody || !resHead || !resBody) {
+    throw new Error("Structure .rcTable non reconnue");
+  }
+  return { mode: "split", testHead, testBody, resHead, resBody, metaHead, metaBody };
+}
+
+function parseCyberLabHtml(raw, opts = {}) {
+  const Parser = opts.DOMParser || globalThis.DOMParser;
+  if (!Parser) throw new Error("DOMParser indisponible");
+  const doc = new Parser().parseFromString(raw, "text/html");
+  const layout = locateTables(doc);
+
+  let orders = [];
+  let rawEntries = [];
+
+  if (layout.mode === "unified") {
+    const headRow = directRows(layout.table, "thead")[0];
+    const headCells = directCells(headRow);
+    const testIdx = headCells.findIndex((c) => hasClass(c, "column-test"));
+    const unitIdx = headCells.findIndex((c) => hasClass(c, "column-unit"));
+    const resultIdxs = [];
+    headCells.forEach((c, i) => {
+      if (hasClass(c, "column-result")) {
+        resultIdxs.push(i);
+        orders.push(parseOrderHeader(c));
+      }
+    });
+    const bodyRows = directRows(layout.table, "tbody");
+    for (const tr of bodyRows) {
+      const cells = directCells(tr);
+      rawEntries.push({
+        kind: rowKind(tr),
+        testTd: testIdx >= 0 ? cells[testIdx] : null,
+        resultTds: resultIdxs.map((i) => cells[i] || null),
+        unitTd: unitIdx >= 0 ? cells[unitIdx] : null,
+      });
+    }
+  } else {
+    const resHeadRow = directRows(layout.resHead, "thead")[0];
+    orders = directCells(resHeadRow)
+      .filter((c) => hasClass(c, "column-result"))
+      .map(parseOrderHeader);
+
+    let unitColIdx = -1;
+    if (layout.metaHead) {
+      const metaHeadRow = directRows(layout.metaHead, "thead")[0];
+      if (metaHeadRow) {
+        unitColIdx = directCells(metaHeadRow).findIndex((c) => hasClass(c, "column-unit"));
+      }
+    }
+
+    const testRows = directRows(layout.testBody, "tbody");
+    const resRows = directRows(layout.resBody, "tbody");
+    const metaRows = layout.metaBody ? directRows(layout.metaBody, "tbody") : [];
+    const n = Math.min(testRows.length, resRows.length);
+
+    for (let i = 0; i < n; i++) {
+      const trTest = testRows[i];
+      const trRes = resRows[i];
+      const trMeta = metaRows[i] || null;
+      const metaCells = trMeta ? directCells(trMeta) : [];
+      const unitTd =
+        unitColIdx >= 0 && metaCells[unitColIdx]
+          ? metaCells[unitColIdx]
+          : metaCells.find((c) => hasClass(c, "column-unit")) || null;
+      rawEntries.push({
+        kind: rowKind(trTest) || rowKind(trRes),
+        testTd: directCells(trTest)[0] || null,
+        resultTds: directCells(trRes).slice(0, orders.length),
+        unitTd,
+      });
+    }
+  }
+
+  let currentDiscipline = "";
+  let currentSection = "";
+  let lastKeptLabel = "";
+  const observations = [];
+
+  for (const entry of rawEntries) {
+    if (entry.kind === "discipline") {
+      currentDiscipline = cleanInline(textWithBreaks(entry.testTd));
+      currentSection = "";
+      lastKeptLabel = "";
+      continue;
+    }
+    if (entry.kind === "section") {
+      const s = cleanInline(textWithBreaks(entry.testTd));
+      currentSection = s === "-" ? "" : s;
+      continue;
+    }
+    if (entry.kind !== "observation") continue;
+    if (estExcluListe(currentDiscipline, DISCIPLINES_EXCLUES)) continue;
+    if (estExcluListe(currentSection, SECTIONS_EXCLUES)) continue;
+
+    let label = extractLabel(entry.testTd);
+    if (estLibelleExclu(label)) continue;
+
+    const unit = extractUnit(entry.unitTd);
+    if (norm(label) === "soit" && lastKeptLabel) {
+      label = unit ? `${lastKeptLabel} (${unit})` : `${lastKeptLabel} (conv.)`;
+    }
+
+    const values = orders.map((_, idx) => extractResultCell(entry.resultTds[idx]));
+    if (!values.some(Boolean)) continue;
+
+    lastKeptLabel = label.replace(/\s*\([^)]*\)$/, "").trim() || label;
+    observations.push({
+      discipline: currentDiscipline.split(" - ")[0].trim(),
+      section: currentSection,
+      label,
+      unit,
+      values,
+      emoji: emojiPour(currentDiscipline, label),
+    });
+  }
+
+  // Retirer les colonnes de prélèvements devenues totalement vides après filtrage (ex. colonne PDF uniquement)
+  const keptColIdxs = orders
+    .map((_, idx) => idx)
+    .filter((idx) => observations.some((o) => !!o.values[idx]));
+
+  const keptOrders = keptColIdxs.map((idx) => orders[idx]);
+  const keptObs = observations.map((o) => ({
+    discipline: o.discipline,
+    section: o.section,
+    label: o.label,
+    unit: o.unit,
+    emoji: o.emoji,
+    values: keptColIdxs.map((idx) => o.values[idx]),
+  }));
+
+  return { orders: keptOrders, observations: keptObs, mode: layout.mode };
+}
+
+function orderKey(o) {
+  const m = (o.date || "").match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (!m) return "00000000" + (o.time || "00:00").replace(":", "");
+  return `${m[3]}${m[2]}${m[1]}${(o.time || "00:00").replace(":", "")}`;
+}
+
+function noteNameFor(data) {
+  const latest = [...data.orders].sort((a, b) => orderKey(b).localeCompare(orderKey(a)))[0];
+  if (latest && latest.date) {
+    const m = latest.date.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    if (m) {
+      const heure = latest.time ? " " + latest.time.replace(":", "h") : "";
+      return `CyberLab ${m[3]}-${m[2]}-${m[1]}${heure}`;
+    }
+  }
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return `CyberLab ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}h${pad(now.getMinutes())}`;
+}
+
+function formatMarkdown(data) {
+  if (!data.orders.length || !data.observations.length) return "";
+  const headers = [
+    "Examen",
+    "Unité",
+    ...data.orders.map((o) => (o.status === "partiel" ? `${o.label} (partiel)` : o.label)),
+  ];
+  const sep = headers.map(() => "---");
+  const lines = [
+    "# 🧪 Biologie CyberLab",
+    "",
+    `| ${headers.map(mdCell).join(" | ")} |`,
+    `| ${sep.join(" | ")} |`,
+  ];
+
+  for (const obs of data.observations) {
+    const row = [
+      `${obs.emoji} ${obs.label}`,
+      obs.unit,
+      ...obs.values,
+    ];
+    lines.push(`| ${row.map(mdCell).join(" | ")} |`);
+  }
+
+  return lines.join("\n") + "\n";
+}
+
+function companionFilesDir(file) {
+  if (!file || !/^(html|htm)$/i.test(file.extension)) return "";
+  const parent = file.parent && file.parent.path !== "/" ? `${file.parent.path}/` : "";
+  return normalizePath(`${parent}${file.basename}_files`);
+}
+
+class CyberLabPlugin extends Plugin {
+  onload() {
+    this.convertingPaths = new Set();
+    this.timers = new Set();
+
+    this.addCommand({
+      id: "convertir-cyberlab-actif",
+      name: "CyberLab : convertir le fichier actif en Markdown",
+      checkCallback: (checking) => {
+        const f = this.app.workspace.getActiveFile();
+        if (!(f instanceof TFile) || !EXTENSIONS_SOURCE.has(f.extension.toLowerCase())) return false;
+        if (!checking) this.convertFile(f, { open: true, warnIfNotCyberLab: true });
+        return true;
+      },
+    });
+
+    this.addCommand({
+      id: "convertir-cyberlab-tous",
+      name: "CyberLab : convertir tous les exports présents dans le coffre",
+      callback: () => this.convertAllInVault(),
+    });
+
+    this.registerEvent(
+      this.app.workspace.on("file-menu", (menu, file) => {
+        if (file instanceof TFile && EXTENSIONS_SOURCE.has(file.extension.toLowerCase())) {
+          menu.addItem((item) => {
+            item
+              .setTitle("CyberLab → Markdown (corbeille source)")
+              .setIcon("flask-conical")
+              .onClick(() => this.convertFile(file, { open: true, warnIfNotCyberLab: true }));
+          });
+        }
+      })
+    );
+
+    // Conversion automatique dès qu'un export CyberLab (.html/.htm/.txt) est déposé dans le coffre
+    this.registerEvent(
+      this.app.vault.on("create", (file) => {
+        if (!(file instanceof TFile) || !EXTENSIONS_SOURCE.has(file.extension.toLowerCase())) return;
+        const timer = window.setTimeout(() => {
+          this.timers.delete(timer);
+          if (this.app.vault.getAbstractFileByPath(file.path) instanceof TFile) {
+            this.convertFile(file, { open: true, warnIfNotCyberLab: false });
+          }
+        }, DELAI_CREATION_MS);
+        this.timers.add(timer);
+      })
+    );
+  }
+
+  onunload() {
+    for (const t of this.timers) window.clearTimeout(t);
+    this.timers.clear();
+  }
+
+  async convertAllInVault() {
+    const candidates = this.app.vault
+      .getFiles()
+      .filter((f) => EXTENSIONS_SOURCE.has(f.extension.toLowerCase()));
+    let converted = 0;
+    for (const f of candidates) {
+      if (await this.convertFile(f, { open: converted === 0, warnIfNotCyberLab: false })) {
+        converted++;
+      }
+    }
+    if (!converted) new Notice("Aucun export CyberLab trouvé dans le coffre.", 4000);
+  }
+
+  async resolveTargetPath(file, baseName) {
+    const parent = file.parent && file.parent.path !== "/" ? `${file.parent.path}/` : "";
+    let candidate = normalizePath(`${parent}${baseName}.md`);
+    let i = 2;
+    while (this.app.vault.getAbstractFileByPath(candidate)) {
+      candidate = normalizePath(`${parent}${baseName} (${i}).md`);
+      i++;
+    }
+    return candidate;
+  }
+
+  async trashSourceAndFiles(file) {
+    const filesDir = companionFilesDir(file);
+
+    if (this.app.fileManager && typeof this.app.fileManager.trashFile === "function") {
+      await this.app.fileManager.trashFile(file);
+    } else {
+      await this.app.vault.trash(file, false);
+    }
+
+    let dirTrashed = false;
+    if (filesDir) {
+      const folder = this.app.vault.getAbstractFileByPath(filesDir);
+      if (folder instanceof TFolder) {
+        await this.app.vault.trash(folder, false);
+        dirTrashed = true;
+      } else if (
+        this.app.vault.adapter &&
+        typeof this.app.vault.adapter.exists === "function" &&
+        typeof this.app.vault.adapter.trashLocal === "function" &&
+        (await this.app.vault.adapter.exists(filesDir))
+      ) {
+        await this.app.vault.adapter.trashLocal(filesDir);
+        dirTrashed = true;
+      }
+    }
+    return dirTrashed;
+  }
+
+  async convertFile(file, opts = {}) {
+    if (!(file instanceof TFile) || this.convertingPaths.has(file.path)) return false;
+    this.convertingPaths.add(file.path);
+    try {
+      const raw = await this.app.vault.read(file);
+      if (!isCyberLabHtml(raw)) {
+        if (opts.warnIfNotCyberLab) {
+          new Notice(`« ${file.name} » n'est pas un export CyberLab reconnu.`, 4000);
+        }
+        return false;
+      }
+
+      const data = parseCyberLabHtml(raw);
+      const md = formatMarkdown(data);
+      if (!md) {
+        new Notice(`Aucun résultat exploitable dans « ${file.name} » : source conservée.`, 5000);
+        return false;
+      }
+
+      const targetPath = await this.resolveTargetPath(file, noteNameFor(data));
+      const createdFile = await this.app.vault.create(targetPath, md);
+      const check = await this.app.vault.read(createdFile);
+      if (check !== md) {
+        throw new Error("Vérification d'écriture échouée : source conservée");
+      }
+
+      const dirTrashed = await this.trashSourceAndFiles(file);
+      if (opts.open) {
+        const leaf = this.app.workspace.getLeaf("tab");
+        await leaf.openFile(createdFile);
+      }
+      new Notice(
+        `CyberLab converti : ${data.observations.length} examens, ${data.orders.length} prélèvements · source${dirTrashed ? " et dossier _files" : ""} en corbeille`,
+        5000
+      );
+      return true;
+    } catch (err) {
+      console.error("[Outils hospit / cyberlab] Erreur :", err);
+      new Notice(`CyberLab : erreur sur « ${file.name} » — ${err.message || err}`, 6000);
+      return false;
+    } finally {
+      this.convertingPaths.delete(file.path);
+    }
+  }
+}
+
+CyberLabPlugin._test = {
+  isCyberLabHtml,
+  parseCyberLabHtml,
+  formatMarkdown,
+  noteNameFor,
+  companionFilesDir,
+  emojiPour,
+};
+
+module.exports = CyberLabPlugin;
+
+  return module.exports;
+})();
+
 // ===== Plugin principal (src/principal.js) =====
-const MODULES = { copier: module_copier, examens: module_examens, tableaux: module_tableaux, filtres: module_filtres, replier: module_replier, pastilles: module_pastilles, couleurs: module_couleurs, cremojis: module_cremojis, tricr: module_tricr, titres: module_titres, lu: module_lu, effaceur: module_effaceur, pdfmd: module_pdfmd, videraclasser: module_videraclasser };
+const MODULES = { copier: module_copier, examens: module_examens, tableaux: module_tableaux, filtres: module_filtres, replier: module_replier, pastilles: module_pastilles, couleurs: module_couleurs, cremojis: module_cremojis, tricr: module_tricr, titres: module_titres, lu: module_lu, effaceur: module_effaceur, pdfmd: module_pdfmd, videraclasser: module_videraclasser, cyberlab: module_cyberlab };
 
 const { Modal, Notice, Plugin, apiVersion } = require("obsidian");
 

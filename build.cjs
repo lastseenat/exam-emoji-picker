@@ -18,6 +18,7 @@ const MODULES = [
   ["effaceur", "Bouton Effacer : retire de la note les termes de la note SCRIPT"],
   ["pdfmd", "PDF vers Markdown : bouton sur les PDF ouverts, clic droit et commande"],
   ["videraclasser", "Bouton Vider À classer : vide les notes Markdown du dossier À classer après confirmation"],
+  ["cyberlab", "CyberLab : convertit les exports HTML CyberLab en note Markdown anonymisée"],
 ];
 const STYLES = ["copier", "examens", "tableaux", "cellules-fusionnees", "details-examen-conditionnels", "filtres", "pastilles", "couleurs", "lu", "pdfmd", "videraclasser"];
 

@@ -22,6 +22,7 @@ const texteDe = (el) => {
   return t;
 };
 const textOf = (cell) => texteDe(cell).replace(INVISIBLES, "").trim();
+const isColUnite = (s) => (s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim() === "unite";
 // Ligne d'en-tête : celle du thead, sinon la première ligne qui a des cases (Sheets Extended 1.x met des lignes vides en tête)
 const enteteDe = (table) => table.querySelector("thead tr") || [...table.rows].find((r) => r.cells.length) || null;
 // Lignes du corps : toutes les lignes hors en-tête, qu'elles soient dans un tbody ou non (Sheets Extended 2.x)
@@ -69,6 +70,7 @@ function masquerColonnesVides(table, rows, vide) {
   const headCells = [...head.children];
   const examIdx = headCells.findIndex((c) => textOf(c) === "Examen");
   if (examIdx < 0) return;
+  const unitIdx = headCells.findIndex((c, i) => i > examIdx && isColUnite(textOf(c)));
   const full = headCells.length;
   const isSource = !!table.closest(".markdown-source-view");
   const cellAt = (tr, col) => {
@@ -88,6 +90,7 @@ function masquerColonnesVides(table, rows, vide) {
     if (r === vide) continue;
     const vis = r.tr.style.display !== "none";
     for (let col = examIdx + 1; col < full; col++) {
+      if (col === unitIdx) continue;
       const c = cellAt(r.tr, col);
       const txt = c ? textOf(c) : "";
       if (txt && txt !== "^" && txt !== "<") {
@@ -98,16 +101,18 @@ function masquerColonnesVides(table, rows, vide) {
   }
   const hide = new Array(full).fill(false);
   for (let col = examIdx + 1; col < full; col++) {
+    if (col === unitIdx) continue;
     hide[col] = !hasVisible[col] && (!isSource || hasAny[col]);
   }
-  if (hide.slice(examIdx + 1).every(Boolean)) hide.fill(false);
+  const dateHide = hide.filter((_, col) => col > examIdx && col !== unitIdx);
+  if (dateHide.length && dateHide.every(Boolean)) hide.fill(false);
   headCells.forEach((c, col) => {
-    if (col > examIdx) c.style.display = hide[col] ? "none" : "";
+    if (col > examIdx) c.style.display = col === unitIdx || !hide[col] ? "" : "none";
   });
   for (const r of rows) {
     for (let col = examIdx + 1; col < full; col++) {
       const c = cellAt(r.tr, col);
-      if (c) c.style.display = hide[col] ? "none" : "";
+      if (c) c.style.display = col === unitIdx || !hide[col] ? "" : "none";
     }
   }
   // Garder le bouton + sur la dernière colonne date visible
@@ -115,7 +120,7 @@ function masquerColonnesVides(table, rows, vide) {
   if (plusBtn) {
     let lastVis = headCells[full - 1];
     for (let col = full - 1; col > examIdx; col--) {
-      if (!hide[col]) { lastVis = headCells[col]; break; }
+      if (col !== unitIdx && !hide[col]) { lastVis = headCells[col]; break; }
     }
     if (lastVis && plusBtn.parentElement !== lastVis) lastVis.append(plusBtn);
   }
@@ -810,7 +815,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
     this.addColonneButton(headCells[headCells.length - 1], path);
     headCells.forEach((cell, i) => {
       // Rang de la colonne relu au clic : une date insérée plus tard ne décale pas les boutons
-      if (i > ex && textOf(cell)) copyButton(cell, (ls) => bioText(ls, [...cell.parentElement.children].indexOf(cell)), this.app, path);
+      if (i > ex && !isColUnite(textOf(cell)) && textOf(cell)) copyButton(cell, (ls) => bioText(ls, [...cell.parentElement.children].indexOf(cell)), this.app, path);
     });
   }
 
@@ -1152,4 +1157,4 @@ module.exports = class ExamFiltresPlugin extends Plugin {
   }
 };
 
-module.exports._test = { marquerArretes, copyButton, PARTIES, antecedentCase, ligneAntecedent, categorize, corpsDe, texteDe, jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };
+module.exports._test = { marquerArretes, copyButton, PARTIES, antecedentCase, ligneAntecedent, categorize, corpsDe, texteDe, masquerColonnesVides, jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };

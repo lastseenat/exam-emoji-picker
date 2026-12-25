@@ -229,6 +229,7 @@ module.exports = class CouleursPlugin extends Plugin {
     const hc = [...head.cells];
     const ex = hc.findIndex((c) => (c.textContent || "").replace(/[​⁠﻿]/g, "").trim() === "Examen");
     if (ex < 0) return;
+    const unitCol = hc.findIndex((c, idx) => idx > ex && cle((c.textContent || "").replace(/[​⁠﻿]/g, "")) === "unite");
     const sexe = this.sexeDe(path);
     const full = hc.reduce((s, c) => s + (c.colSpan || 1), 0);
     let cat = ""; // catégorie de la ligne : premier émoji trouvé, sinon celle du dessus (cases fusionnées)
@@ -257,7 +258,7 @@ module.exports = class CouleursPlugin extends Plugin {
       const ok = n && !(unite && n.unite && cleUnite(unite) !== cleUnite(n.unite));
       const [min, max] = ok ? bornes(n, sexe) : [null, null];
       cells.forEach((c, j) => {
-        const v = j <= i ? "" : ok ? niveau(c.textContent, min, max) : micro && positif(c.textContent) ? "haut" : "";
+        const v = j <= i || (unitCol >= 0 && j === i + (unitCol - ex)) ? "" : ok ? niveau(c.textContent, min, max) : micro && positif(c.textContent) ? "haut" : "";
         c.classList.toggle("bio-bas", v === "bas");
         c.classList.toggle("bio-haut", v === "haut");
       });
