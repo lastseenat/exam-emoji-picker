@@ -10307,6 +10307,32 @@ function formatDateHeaderForTarget(srcCol, targetAscending, fallbackYear) {
   return y === fallbackYear ? `${pad(d)}/${pad(mo)}` : `${pad(d)}/${pad(mo)}/${String(y).slice(-2)}`;
 }
 
+function parseNombreStrict(val) {
+  const m = cleanText(val).match(/^([<>≤≥]?)\s*(-?\d+(?:[.,]\d+)?)$/);
+  if (!m) return null;
+  const numStr = m[2].replace(",", ".");
+  const dec = (numStr.split(".")[1] || "").length;
+  return { cmp: m[1], val: Number(numStr), dec };
+}
+
+function estEgalArrondi(tStr, sStr) {
+  const t = parseNombreStrict(tStr);
+  const s = parseNombreStrict(sStr);
+  if (!t || !s || t.cmp !== s.cmp) return "";
+  if (t.val === s.val) return "same";
+  // Source moins précise mais égale à la cible arrondie -> appliquer l'arrondi source
+  if (s.dec < t.dec) {
+    const f = Math.pow(10, s.dec);
+    if (Math.round(t.val * f) / f === s.val) return "source_rounded";
+  }
+  // Cible déjà arrondie et source plus précise -> garder la cible arrondie sans conflit
+  if (t.dec < s.dec) {
+    const f = Math.pow(10, t.dec);
+    if (Math.round(s.val * f) / f === t.val) return "target_rounded";
+  }
+  return "";
+}
+
 function mergeCellsValue(tgtVal, srcVal) {
   const tEmpty = estVide(tgtVal);
   const sEmpty = estVide(srcVal);
@@ -10318,6 +10344,9 @@ function mergeCellsValue(tgtVal, srcVal) {
   if (tWait && !sWait) return { value: srcVal, action: "replaced_hourglass" };
   if (sWait && !tWait) return { value: tgtVal, action: "kept_real" };
   if (normVal(tgtVal) === normVal(srcVal)) return { value: tgtVal, action: "duplicate" };
+  const arr = estEgalArrondi(tgtVal, srcVal);
+  if (arr === "same" || arr === "target_rounded") return { value: tgtVal, action: "duplicate" };
+  if (arr === "source_rounded") return { value: srcVal, action: "rounded_update" };
   return { value: tgtVal, action: "conflict" };
 }
 
@@ -10348,6 +10377,7 @@ function computeMerge(targetMd, targetTableIdx, sourceMd, sourceTableIdx = 0, fa
     addedRows: [],
     addedValues: 0,
     replacedHourglasses: 0,
+    roundedUpdates: 0,
     duplicatesSkipped: 0,
     conflicts: [],
   };
@@ -10441,6 +10471,9 @@ function computeMerge(targetMd, targetTableIdx, sourceMd, sourceTableIdx = 0, fa
         } else if (res.action === "replaced_hourglass") {
           tRow.cells[tIdx] = res.value;
           stats.replacedHourglasses++;
+        } else if (res.action === "rounded_update") {
+          tRow.cells[tIdx] = res.value;
+          stats.roundedUpdates++;
         } else if (res.action === "duplicate") {
           stats.duplicatesSkipped++;
         } else if (res.action === "conflict") {
@@ -10567,6 +10600,7 @@ class MergePreviewModal extends Modal {
     summary.createEl("li", { text: `Nouvelles lignes d'examen : ${stats.addedRows.length}` });
     summary.createEl("li", { text: `Valeurs ajoutées : ${stats.addedValues}` });
     summary.createEl("li", { text: `Sabliers remplacés par une valeur : ${stats.replacedHourglasses}` });
+    summary.createEl("li", { text: `Arrondis mis à jour : ${stats.roundedUpdates}` });
     summary.createEl("li", { text: `Doublons ignorés : ${stats.duplicatesSkipped}` });
     if (stats.conflicts.length) {
       summary.createEl("li", {
@@ -10584,7 +10618,7 @@ class MergePreviewModal extends Modal {
       }
     }
 
-    const noChanges = !stats.addedCols.length && !stats.addedRows.length && !stats.addedValues && !stats.replacedHourglasses;
+    const noChanges = !stats.addedCols.length && !stats.addedRows.length && !stats.addedValues && !stats.replacedHourglasses && !stats.roundedUpdates;
     if (noChanges) {
       contentEl.createEl("p", { text: "Aucune nouvelle donnée à ajouter (tout est déjà présent)." });
     }
@@ -10717,7 +10751,7 @@ class FusionBioPlugin extends Plugin {
               }
               const { stats } = plan;
               new Notice(
-                `Fusion OK : +${stats.addedRows.length} ligne(s), +${stats.addedValues} valeur(s), ${stats.replacedHourglasses} ⏳ remplacé(s), ${stats.duplicatesSkipped} doublon(s) ignoré(s)`,
+                `Fusion OK : +${stats.addedRows.length} ligne(s), +${stats.addedValues} valeur(s), ${stats.replacedHourglasses} ⏳ remplacé(s), ${stats.roundedUpdates} arrondi(s), ${stats.duplicatesSkipped} doublon(s) ignoré(s)`,
                 5000
               );
             }
