@@ -36,7 +36,16 @@ const LIBELLES_EXCLUS = [
   /^commentaire general\b/,
   /^commentaire biotine$/,
   /^commentaire ckd\s*-?\s*epi\b/,
-  /^interpretation\s+(irc|dfg)\b/,
+  // Textes types du laboratoire (normes, méthode, images), sans rien sur le patient
+  /^interpretation\s+(irc|dfg|25\s*-?\s*ohd|b12|b9|folates|ferritine|pct|t3l|t4l|tsh|troponine)\b/,
+  /^val\.?\s*ref\b/,
+  /^recommandations?\b/,
+  /^commentaire (calcemie corrigee|antibiogramme)\b/,
+  /^analyse image\b/,
+  /^graphe\b/,
+  /^algorithme\b/,
+  /^methode\b/,
+  /^type echantillon\b/,
   /^hemogramme$/,
   /^formule leucocytaire$/,
   /^globules rouges$/,
@@ -391,6 +400,7 @@ function normaliserValeur(val, labelFinal) {
   if (/^\(?\s*non\s*applicable\s*\)?(?:\s*[▲▼*])?$/.test(n)) return "";
   if (/^\(?\s*en\s*cours\b/.test(n)) return "⏳";
   if (/^\(?\s*demandee?s?\s*\)?(?:\s*[▲▼*])?$/.test(n)) return "⏳";
+  if (/^(afficher|non renseignee?s?|na)(?:\s*\*)?$/.test(n) || /^valeurs? de reference\b/.test(n)) return "";
   if (/^negati(f|ve)$/.test(n)) return "➖";
   if (/^positi(f|ve)$/.test(n)) return "➕";
   if (labelFinal === "ECBU" && /^urines?\s*-\s*tube\s*borate\b/.test(n)) return "⏳";
@@ -635,7 +645,10 @@ function parseCyberLabHtml(raw, opts = {}) {
   // Retirer les colonnes de prélèvements devenues totalement vides après filtrage (ex. colonne PDF uniquement)
   const keptColIdxs = orders
     .map((_, idx) => idx)
-    .filter((idx) => observations.some((o) => !!o.values[idx]));
+    .filter((idx) => observations.some((o) => !!o.values[idx]))
+    // Du plus ancien au plus récent (CyberLab fait l'inverse, y compris à heure égale)
+    .reverse()
+    .sort((a, b) => orderKey(orders[a]).localeCompare(orderKey(orders[b])));
 
   const keptOrders = keptColIdxs.map((idx) => orders[idx]);
   const keptObs = observations.map((o) => ({

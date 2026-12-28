@@ -910,14 +910,19 @@ async function readPdfPages(pdfDoc) {
       canvas.height = Math.ceil(viewport.height);
       await page.render({canvasContext:canvas.getContext("2d",{alpha:false}),viewport,background:"white"}).promise;
       let items = await ocr.words(canvas,width,height);
-      // Jean Perrin : la colonne des praticiens se mélange au compte rendu, on relit la page sans elle
-      if(/JEAN\s+PERRIN/i.test(items.map(t=>t.str).join(" ")) && items.filter(t=>t.transform[4]<width*0.3 && /^(?:DEPARTEMENT|IMAGERIE|MEDECINE|NUCLEAIRE|RADIOLOGIE|SENOLOGIE|Responsable|Cadre)$/i.test(t.str)).length>=3) {
+      // La colonne des praticiens se mélange au compte rendu, on relit la page sans elle
+      const lu = items.map(t=>t.str).join(" ");
+      const colonne = re=>items.filter(t=>t.transform[4]<width*0.3 && re.test(t.str)).length>=3;
+      const modele =
+        /JEAN\s+PERRIN/i.test(lu) && colonne(/^(?:DEPARTEMENT|IMAGERIE|MEDECINE|NUCLEAIRE|RADIOLOGIE|SENOLOGIE|Responsable|Cadre)$/i) ? ["jeanPerrin",0.32] :
+        /Gabriel\s+Montpied/i.test(lu) && /RADIOLOGIE/i.test(lu) && colonne(/^(?:Responsable|Radiologues,?|Chefs?|Médecins|Anesthésistes-Réanimateurs,?|Cadres?)$/i) ? ["montpied",0.24] : null;
+      if(modele) {
         const ctx = canvas.getContext("2d");
         ctx.setTransform(1,0,0,1,0,0);
         ctx.fillStyle = "white";
-        ctx.fillRect(0,0,canvas.width*0.32,canvas.height);
+        ctx.fillRect(0,0,canvas.width*modele[1],canvas.height);
         items = await ocr.words(canvas,width,height);
-        for(const t of items) t.jeanPerrin = true;
+        for(const t of items) t[modele[0]] = true;
       }
       canvas.width = 0;
       pages.push(items.length ? {items,styles:{}} : text);
@@ -1434,6 +1439,8 @@ function imagerieRiom(pages) {
   let titreExamen="", meta=[], radiologue="", dernierMedecin="", attentePrescripteur=false, attenteValidateur=false;
   const sections=[];
   let active=null;
+  // Radiographies sans rubriques : le texte qui suit le titre, utilisé seulement si aucune rubrique n'est trouvée
+  const libre={titre:"Résultats",lignes:[]};
   const ajouterSection=(titre)=>{ active={titre,lignes:[],estConclusion:/^Conclusion$/i.test(titre),estTechnique:/^Technique$/i.test(titre)}; sections.push(active); };
 
   for(const [i,page] of pages.entries()) {
@@ -1488,15 +1495,20 @@ function imagerieRiom(pages) {
         ajouterSection(canon);
         continue;
       }
-      if(!active) continue;
-      if(active.estTechnique && ((x0>=175 && active.lignes.length) || /^(?:DLP|PDL|PDS|CTDI\w*|IDSV|Dosim[ée]trie)\s*:|^(?:OMNIPAQUE|XENETIX|IOMERON|IOPAMIRON|ULTRAVIST|VISIPAQUE|DOTAREM|GADOVIST|MULTIHANCE|PROHANCE|PRIMOVIST|MAGNEVIST|ACCUPAQ|TELEBRIX|HEXABRIX)\b/i.test(s))) {
+      if(!active && x0>=300) {
+        if(/^(?:Dr|Docteur|Pr)\.?\s+/i.test(s)) dernierMedecin=s;
+        else if(/^Radiologue\b/i.test(s) && dernierMedecin && !radiologue) radiologue=dernierMedecin;
+        continue;
+      }
+      const cible=active || libre;
+      if(cible.estTechnique && ((x0>=175 && cible.lignes.length) || /^(?:DLP|PDL|PDS|CTDI\w*|IDSV|Dosim[ée]trie)\s*:|^(?:OMNIPAQUE|XENETIX|IOMERON|IOPAMIRON|ULTRAVIST|VISIPAQUE|DOTAREM|GADOVIST|MULTIHANCE|PROHANCE|PRIMOVIST|MAGNEVIST|ACCUPAQ|TELEBRIX|HEXABRIX)\b/i.test(s))) {
         continue;
       }
       if(s.length<=45 && /:\s*$/.test(s)) {
-        active.lignes.push({text:"\n**"+s+"**\n",raw:s,x:x0,fixe:true});
+        cible.lignes.push({text:"\n**"+s+"**\n",raw:s,x:x0,fixe:true});
         continue;
       }
-      const prev=active.lignes.at(-1);
+      const prev=cible.lignes.at(-1);
       const estPuce=/^(?:[-•*]|->|=>|>|\d+[.)])\s/.test(s);
       const joindre=prev && !prev.fixe && !estPuce && (!/[.!?:]$/.test(prev.raw) || (x0<154.5 && prev.x>=154.5));
       if(joindre) {
@@ -1506,12 +1518,13 @@ function imagerieRiom(pages) {
         prev.raw+=sep+s;
         prev.x=x0;
       } else {
-        active.lignes.push({text:s,raw:s,x:x0,fixe:false});
+        cible.lignes.push({text:s,raw:s,x:x0,fixe:false});
       }
     }
     if(stop) break;
   }
 
+  if(!sections.length && libre.lignes.length) sections.push(libre);
   if(!titreExamen || !sections.some(sec=>sec.lignes.length)) return null;
   const out=["# "+titreExamen];
   if(meta.length) out.push("",meta.join("\n"));
@@ -1536,7 +1549,7 @@ function lignesOcr(page) {
   }
   return [...rows.values()].map(parts=>{
     const ys=parts.map(p=>p.y).sort((a,b)=>a-b);
-    return {y:ys[Math.floor(ys.length/2)],s:joindreParties(parts)};
+    return {y:ys[Math.floor(ys.length/2)],x:Math.min(...parts.map(p=>p.x)),s:joindreParties(parts)};
   }).sort((a,b)=>b.y-a.y);
 }
 
@@ -1594,9 +1607,87 @@ function imagerieJeanPerrin(pages) {
   return out.join("\n").replace(/\n{3,}/g,"\n\n").trim();
 }
 
+// Comptes rendus d'imagerie de Gabriel-Montpied, scannés
+function imagerieMontpied(pages) {
+  if(!pages[0]?.items.some(t=>t.montpied)) return null;
+  const noms={indication:"Indication",technique:"Technique",resultat:"Résultats",resultats:"Résultats",conclusion:"Conclusion"};
+  const sections=[], meta=[];
+  let titre="",signataire="",prescripteur=false,fini=false;
+  for(const page of pages) {
+    if(fini) break;
+    for(const {x,y,s:lu} of lignesOcr(page)) {
+      if(y>770 || y<60) continue;
+      // Confusions de l'OCR : III, ä pour â (absent du français), ml, thrombophlébite
+      const s=lu.replace(/(^|\s)(?:Ill|lll|IIl|IlI)(?=[\s,.]|$)/g,"$1III").replace(/ä/g,"â").replace(/(\d) mi(?=\s)/g,"$1 ml")
+        .replace(/(thromboph)il([ée]bite)/gi,"$1l$2");
+      // Le code-barres peut masquer « Compte-rendu validé électroniquement »
+      const valide=s.match(/\ble\s+\d{2}\/\d{2}\/\d{4}\s+par\s+(.+)$/i);
+      if(sections.length && (valide || /^(?:Compte[- ]rendu\s+valid|Destinataires?\s*:)/i.test(s))) {
+        if(valide) signataire=valide[1];
+        fini=true;
+        break;
+      }
+      const cle=s.normalize("NFD").replace(/[^A-Za-z]/g,"").toLowerCase();
+      if(titre && Object.hasOwn(noms,cle)) { sections.push({titre:noms[cle],lignes:[]}); continue; }
+      if(!sections.length) {
+        if(/^(?:IRM|ANGIO-?IRM|SCANNER|ANGIO-?SCANNER|TDM|RADIOGRAPHIE|ECHOGRAPHIE|ÉCHOGRAPHIE|ECHO-?DOPPLER|DOPPLER|ARTERIOGRAPHIE|ARTÉRIOGRAPHIE)\b/.test(s)) { if(!titre) titre=s; }
+        else if(/^Examen\s+du\s+\d/i.test(s)) meta.push(s);
+        else if(/^Prescrit\s+par/i.test(s)) prescripteur=true;
+        else if(prescripteur) { meta.push("Prescrit par : "+s); prescripteur=false; }
+        continue;
+      }
+      const lignes=sections.at(-1).lignes;
+      // Signatures, à droite sous la conclusion
+      if(sections.at(-1).titre==="Conclusion" && x>=250) continue;
+      if(s.length<=45 && /:\s*$/.test(s)) { lignes.push({s:"\n**"+s+"**\n",fixe:true}); continue; }
+      const prev=lignes.at(-1);
+      if(prev && !prev.fixe && !/[.!?:]$/.test(prev.s)) prev.s+=" "+s;
+      else lignes.push({s});
+    }
+  }
+  for(const nom of ["Résultats","Conclusion"]) {
+    if(!sections.some(x=>x.titre===nom && x.lignes.length)) throw Error("rubrique « "+nom+" » illisible (Montpied). PDF conservé.");
+  }
+  const out=["# "+(titre || "Imagerie Montpied")];
+  if(meta.length) out.push("",meta.join("\n"));
+  for(const x of sections) if(x.lignes.length) out.push("","### "+x.titre,"",x.lignes.map(l=>l.s).join("\n").trim());
+  if(signataire) out.push("","Radiologue : Dr "+signataire);
+  return out.join("\n").replace(/\n{3,}/g,"\n\n").trim();
+}
+
+// Résultats Eurofins Biomnis scannés, une recherche par page (nature du prélèvement puis résultat)
+function resultatBiomnis(pages) {
+  const lues=pages.filter(p=>p.items.length && p.items[0].ligne).map(p=>lignesOcr(p)
+    .map(l=>l.s.replace(/^(?:[^\p{L}\p{N}\s]{1,3}|[A-Za-zÆ])\s+(?=\p{L})/u,"").trim()).filter(Boolean));
+  if(!lues.length || lues.length!==pages.length || !lues[0].some(s=>/biomnis/i.test(s)) ||
+     !lues.some(l=>l.some(s=>/^Nature d[eu] prélèvement/i.test(s)))) return null;
+  const echec=()=>Error("résultat Biomnis illisible ou de présentation inconnue. PDF conservé.");
+  const out=["# Biologie Biomnis"];
+  let datePrec="";
+  for(const l of lues) {
+    const nature=l.findIndex(s=>/^Nature d[eu] prélèvement/i.test(s));
+    const res=l.findIndex((s,i)=>i>nature && /^Résultat\s+\S/i.test(s));
+    const fin=l.findIndex((s,i)=>i>res && /^Interlocuteur\b/i.test(s));
+    if(nature<0 || res<nature+3 || fin<0 || l.filter(s=>/^Résultat\s+\S/i.test(s) && !/d.analyse/i.test(s)).length!==1) throw echec();
+    const date=l.map(s=>s.match(/^Prélèvement du\s+(.+)$/i)?.[1]).find(Boolean) || "";
+    if(date && date!==datePrec) out.push("","Prélèvement du "+date);
+    datePrec=date;
+    out.push("","### "+l.slice(nature+2,res).join(" ").replace(/\s*#\s*$/,""),"",
+      "Nature : "+l[nature+1],"**Résultat : "+l[res].replace(/^Résultat\s*:?\s*/i,"")+"**");
+    for(const s of l.slice(res+1,fin)) {
+      // Encadré type du laboratoire et réactifs : rien sur le patient
+      if(/renseignements cliniques et chronologiques sont indispensables|^\**\s*Réactifs/i.test(s)) break;
+      out.push(s);
+    }
+  }
+  return out.join("\n").replace(/\n{3,}/g,"\n\n").trim();
+}
+
 function formatSpecial(pages,md) {
   const jeanPerrin=imagerieJeanPerrin(pages);
   if(jeanPerrin) return jeanPerrin;
+  const scan=imagerieMontpied(pages) || resultatBiomnis(pages);
+  if(scan) return scan;
   const premier=pages[0]?.items.find(t=>t.str?.trim() && t.transform[5]>740)?.str.trim();
   if(estFichePathologie(md) || (/^Pathologie$/i.test(premier) && /\bIntervenant\b/i.test(md))) {
     const contenu=md.replace(/^(?:(?:#{1,6}[ \t]+)?(?:\*\*)?(?:Pathologie[ \t]*:?|Service[ \t]*:[^\n]*|Patient[ \t]*:[^\n]*)(?:\*\*)?\s*\n)+/i,"");
@@ -1973,7 +2064,7 @@ class PdfMdPlugin extends Plugin {
         } else {
           await this.app.vault.trash(pdfFile, false);
         }
-        const type = bodyMarkdown.match(/^#{1,3} (Pathologie|Consultation|Compte rendu d’hospitalisation|(?:TEP|Imagerie Jean Perrin|SCANNER|RADIOGRAPHIE|ECHOGRAPHIE|ÉCHOGRAPHIE|IRM|DOPPLER|MAMMOGRAPHIE|SÉNOLOGIE|SENOLOGIE)[^\n]*)\s*$/im)?.[1];
+        const type = bodyMarkdown.match(/^#{1,3} (Pathologie|Consultation|Compte rendu d’hospitalisation|(?:TEP|Imagerie Jean Perrin|Imagerie Montpied|Biologie Biomnis|SCANNER|RADIOGRAPHIE|ECHOGRAPHIE|ÉCHOGRAPHIE|IRM|DOPPLER|MAMMOGRAPHIE|SÉNOLOGIE|SENOLOGIE)[^\n]*)\s*$/im)?.[1];
         new Notice(type ? "FHR · "+type+" · "+createdFile.path : "FHR créée : "+createdFile.path, 4000);
       } else {
         new Notice(`Note créée : ${createdFile.path}`, 4000);
@@ -2041,6 +2132,8 @@ PdfMdPlugin._test = {
   courrierMontpied,
   imagerieRiom,
   imagerieJeanPerrin,
+  imagerieMontpied,
+  resultatBiomnis,
   baisserCasseSiMajuscules,
   convertPagesToMarkdown,
   groupItemsIntoLines,

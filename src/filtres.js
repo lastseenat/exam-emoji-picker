@@ -61,15 +61,51 @@ function categorize(table) {
   });
 }
 
+// Rangs des colonnes antérieures de plus d'un mois au dernier prélèvement du tableau (fiches et imports CyberLab).
+// En-tête sans année : la plus proche de sa voisine de droite, sans dépasser aujourd'hui (passage de décembre à janvier) ;
+// dans un import CyberLab, l'année du nom de la note. En-tête sans date (« Sortie réa ») : jamais masqué.
+function colonnesAnciennes(table, path, aujourdhui = new Date()) {
+  const cols = new Set();
+  const head = enteteDe(table);
+  if (!head) return cols;
+  const n = (path || "").match(/(?:^|\/)CyberLab (\d{4})-\d{2}-\d{2}[^/]*$/);
+  const dates = [];
+  let voisine = null;
+  const cells = [...head.children];
+  for (let i = cells.length - 1; i >= 0; i--) {
+    const m = textOf(cells[i]).match(/(?<![\d/])(\d{1,2})\/(\d{1,2})(?:\/(\d{4}|\d{2}))?(?![\d/])/);
+    if (!m || Number(m[2]) < 1 || Number(m[2]) > 12 || Number(m[1]) < 1 || Number(m[1]) > 31) continue;
+    const le = (an) => new Date(an, Number(m[2]) - 1, Number(m[1]));
+    let d;
+    if (m[3]) d = le(m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]));
+    else if (n) d = le(Number(n[1]));
+    else {
+      const an = (voisine || aujourdhui).getFullYear();
+      d = [an - 1, an, an + 1].map(le).filter((x) => x <= aujourdhui)
+        .sort((x, y) => (voisine ? Math.abs(x - voisine) - Math.abs(y - voisine) : y - x))[0];
+      voisine = d;
+    }
+    dates.push([i, d]);
+  }
+  if (!dates.length) return cols;
+  const der = new Date(Math.max(...dates.map(([, d]) => d)));
+  const jourMax = new Date(der.getFullYear(), der.getMonth(), 0).getDate(); // 31/03 → 28/02
+  const limite = new Date(der.getFullYear(), der.getMonth() - 1, Math.min(der.getDate(), jourMax));
+  for (const [i, d] of dates) if (d < limite) cols.add(i);
+  return cols;
+}
+
 // Masque les colonnes de dates vides pour la catégorie affichée (ex. une colonne qui n'a qu'une coproculture
 // disparaît quand on affiche le ionogramme). En mode modification, une colonne vide dans toutes les catégories
 // (colonne du jour tout juste ajoutée par +) reste visible pour permettre la saisie.
-function masquerColonnesVides(table, rows, vide) {
+// anciennes : colonnes à masquer aussi, avec les lignes qui n'ont de valeur que là, sauf si la catégorie n'a rien d'autre
+// ou si montrer est vrai. Renvoie le nombre de colonnes concernées dans la catégorie.
+function masquerColonnesVides(table, rows, vide, anciennes = new Set(), montrer = false) {
   const head = enteteDe(table);
-  if (!head) return;
+  if (!head) return 0;
   const headCells = [...head.children];
   const examIdx = headCells.findIndex((c) => textOf(c) === "Examen");
-  if (examIdx < 0) return;
+  if (examIdx < 0) return 0;
   const unitIdx = headCells.findIndex((c, i) => i > examIdx && isColUnite(textOf(c)));
   const full = headCells.length;
   const isSource = !!table.closest(".markdown-source-view");
@@ -106,6 +142,19 @@ function masquerColonnesVides(table, rows, vide) {
   }
   const dateHide = hide.filter((_, col) => col > examIdx && col !== unitIdx);
   if (dateHide.length && dateHide.every(Boolean)) hide.fill(false);
+  const visibles = hide.map((h, col) => (!h && col > examIdx && col !== unitIdx ? col : -1)).filter((col) => col >= 0);
+  const vieilles = visibles.filter((col) => anciennes.has(col));
+  const nbAnciennes = vieilles.length < visibles.length ? vieilles.length : 0;
+  if (nbAnciennes && !montrer) {
+    for (const col of vieilles) hide[col] = true;
+    // Case d'émoji fusionnée sur plusieurs lignes : en masquer une décalerait les autres, elles restent donc affichées
+    const fusion = [...table.rows].some((tr) => [...tr.cells].some((c) => c.rowSpan > 1));
+    for (const r of fusion ? [] : rows) {
+      if (r === vide || r.tr.style.display === "none") continue;
+      const texte = (col) => { const c = cellAt(r.tr, col); return c ? textOf(c) : ""; };
+      if (vieilles.some(texte) && !visibles.some((col) => !hide[col] && texte(col))) r.tr.style.display = "none";
+    }
+  }
   headCells.forEach((c, col) => {
     if (col > examIdx) c.style.display = col === unitIdx || !hide[col] ? "" : "none";
   });
@@ -124,6 +173,7 @@ function masquerColonnesVides(table, rows, vide) {
     }
     if (lastVis && plusBtn.parentElement !== lastVis) lastVis.append(plusBtn);
   }
+  return nbAnciennes;
 }
 
 // Marque la case Examen de chaque ligne (et la case émoji fusionnée) pour qu'elles restent collées à gauche.
@@ -603,6 +653,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
   onload() {
     this.decharge = false; // passe à true au déchargement : les observateurs de tableaux s'arrêtent
     this.choix = new Map(); // chemin de la note -> catégorie choisie ("" = tout)
+    this.anciennes = new Set(); // notes dont les prélèvements de plus d'un mois sont affichés
     // Examen ajouté par le bouton + (examens.js) : le filtre passe sur sa catégorie, sinon il restait sur une autre
     // et l'examen ajouté (ou la catégorie créée, ☣️ pour des hémocultures) n'apparaissait pas
     this.appliquers = new Map(); // tableau des examens -> { path, apply }
@@ -1068,6 +1119,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
     const bar = createDiv({ cls: "exam-filtre-barre" });
     table.parentElement.insertBefore(bar, table);
 
+    const masquer = (rows, vide) => masquerColonnesVides(table, rows, vide, colonnesAnciennes(table, path), this.anciennes.has(path));
     let signature = null; // catégories des lignes au dernier affichage des boutons
     const apply = () => {
       const rows = categorize(table);
@@ -1116,7 +1168,24 @@ module.exports = class ExamFiltresPlugin extends Plugin {
         return b && !texteDe(b).trim();
       });
       for (const r of rows) r.tr.style.display = !chosen || r.cat === chosen || r === vide ? "" : "none";
-      masquerColonnesVides(table, rows, vide);
+      const nb = masquer(rows, vide);
+      if (nb) {
+        const montre = this.anciennes.has(path);
+        const b = bar.createEl("button", {
+          cls: "exam-filtre-bouton exam-filtre-anciennes",
+          text: "Plus d'un mois (" + nb + ")",
+          attr: { type: "button", title: (montre ? "Masquer" : "Afficher") + " les prélèvements de plus d'un mois" },
+        });
+        if (montre) b.addClass("is-active");
+        b.addEventListener("mousedown", (e) => e.preventDefault());
+        b.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (montre) this.anciennes.delete(path);
+          else this.anciennes.add(path);
+          apply();
+        });
+      }
       markLabelCells(table);
     };
     // Un tableau caché (l'autre mode de la note, onglet en arrière-plan) mesure 0 : on attend qu'il soit affiché
@@ -1141,7 +1210,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
           const b = !cat && tr.querySelector("button.exam-emoji-inline-picker");
           return b && !texteDe(b).trim();
         });
-        masquerColonnesVides(table, rows, vide);
+        masquer(rows, vide);
         return;
       }
       apply();
@@ -1171,4 +1240,4 @@ module.exports = class ExamFiltresPlugin extends Plugin {
   }
 };
 
-module.exports._test = { marquerArretes, copyButton, PARTIES, antecedentCase, ligneAntecedent, categorize, corpsDe, texteDe, masquerColonnesVides, jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };
+module.exports._test = { marquerArretes, copyButton, PARTIES, antecedentCase, ligneAntecedent, categorize, corpsDe, texteDe, masquerColonnesVides, colonnesAnciennes, jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };
