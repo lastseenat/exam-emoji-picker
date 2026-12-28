@@ -7620,7 +7620,7 @@ class LocalOcr {
       if(!(w>0 && h>0)) continue;
       if(boxes.some(([l,t,r,b])=>x<r*canvas.width && x+w>l*canvas.width && y<b*canvas.height && y+h>t*canvas.height)) continue;
       const size = h*height/canvas.height;
-      words.push({str:col[11].trim(),width:w*width/canvas.width,height:size,
+      words.push({str:col[11].trim(),ligne:col.slice(2,5).join("-"),width:w*width/canvas.width,height:size,
         transform:[size,0,0,size,x*width/canvas.width,height-(y+h)*height/canvas.height]});
     }
     return words;
@@ -7669,7 +7669,16 @@ async function readPdfPages(pdfDoc) {
       canvas.width = Math.ceil(viewport.width);
       canvas.height = Math.ceil(viewport.height);
       await page.render({canvasContext:canvas.getContext("2d",{alpha:false}),viewport,background:"white"}).promise;
-      const items = await ocr.words(canvas,width,height);
+      let items = await ocr.words(canvas,width,height);
+      // Jean Perrin : la colonne des praticiens se mélange au compte rendu, on relit la page sans elle
+      if(/JEAN\s+PERRIN/i.test(items.map(t=>t.str).join(" ")) && items.filter(t=>t.transform[4]<width*0.3 && /^(?:DEPARTEMENT|IMAGERIE|MEDECINE|NUCLEAIRE|RADIOLOGIE|SENOLOGIE|Responsable|Cadre)$/i.test(t.str)).length>=3) {
+        const ctx = canvas.getContext("2d");
+        ctx.setTransform(1,0,0,1,0,0);
+        ctx.fillStyle = "white";
+        ctx.fillRect(0,0,canvas.width*0.32,canvas.height);
+        items = await ocr.words(canvas,width,height);
+        for(const t of items) t.jeanPerrin = true;
+      }
       canvas.width = 0;
       pages.push(items.length ? {items,styles:{}} : text);
     }
@@ -8276,7 +8285,78 @@ function imagerieRiom(pages) {
   return out.join("\n").replace(/\n{3,}/g,"\n\n").trim();
 }
 
+// Lignes d'une page lue par OCR : celles de Tesseract, car la hauteur des mots varie trop pour les regrouper
+function lignesOcr(page) {
+  const rows=new Map();
+  for(const t of page.items) {
+    if(!t.str?.trim()) continue;
+    const k=t.ligne ?? "y"+Math.round(t.transform[5]/4);
+    if(!rows.has(k)) rows.set(k,[]);
+    rows.get(k).push({x:t.transform[4],end:t.transform[4]+t.width,s:t.str,y:t.transform[5]});
+  }
+  return [...rows.values()].map(parts=>{
+    const ys=parts.map(p=>p.y).sort((a,b)=>a-b);
+    return {y:ys[Math.floor(ys.length/2)],s:joindreParties(parts)};
+  }).sort((a,b)=>b.y-a.y);
+}
+
+// Comptes rendus d'imagerie du Centre Jean Perrin (TEP), scannés.
+// Seuls le titre, la date, les rubriques et le signataire sont repris : ni identité, ni code du portail.
+function imagerieJeanPerrin(pages) {
+  if(!pages.some(p=>p.items.some(t=>t.jeanPerrin))) return null;
+  const noms={indication:"Indication",resultats:"Résultats",conclusion:"Conclusion"};
+  const sections=[];
+  let titre="",date="",signataire="",fini=false;
+  for(const page of pages) {
+    if(fini) break;
+    for(const {y,s} of lignesOcr(page)) {
+      if(y>770 || y<60) continue;
+      const valide=s.match(/^Compte[- ]rendu\s+valid\S*\s+\S+\s+par\s+(.+?)(?:\s*\(|\s+le\s+\d|$)/i);
+      if(valide || /^(?:Le suivi du patient|Accès au compte)/i.test(s)) {
+        if(valide) signataire=valide[1];
+        fini=true;
+        break;
+      }
+      const d=s.match(/^Date de l.?examen\s*:?\s*(\d{2}\/\d{2}\/\d{4})/i);
+      if(d) { date=d[1]; continue; }
+      const cle=s.normalize("NFD").replace(/[^A-Za-z]/g,"").toLowerCase();
+      if(Object.hasOwn(noms,cle)) { sections.push({titre:noms[cle],lignes:[]}); continue; }
+      if(!sections.length) {
+        if(/^(?:TEP|TDM|SCANNER|SCINTIGRAPHIE|IRM|ECHOGRAPHIE|ÉCHOGRAPHIE|MAMMOGRAPHIE|RADIOGRAPHIE)\b/.test(s)) titre=s;
+        continue;
+      }
+      const lignes=sections.at(-1).lignes;
+      if(sections.at(-1).titre==="Conclusion" && /^(?:Dr|Docteur|Pr)\.?\s+\p{Lu}/u.test(s)) { signataire=s; continue; }
+      // Sous-titres soulignés : l'OCR en mélange les mots, on les reconnaît à leurs lettres
+      const [tete,...reste]=s.split(":");
+      const lettres=tete.normalize("NFD").replace(/[^A-Za-z]/g,"").toLowerCase();
+      const sous=!reste.length || lettres.length>32 ? "" :
+        /etage/.test(lettres) && /susdiaphragmatique/.test(lettres) ? "À l'étage sus-diaphragmatique" :
+        /etage/.test(lettres) && /sousdiaphragmatique/.test(lettres) ? "À l'étage sous-diaphragmatique" :
+        /squelette/.test(lettres) && /muscles/.test(lettres) ? "Sur le squelette et les muscles" : "";
+      if(sous) {
+        lignes.push({s:"\n**"+sous+" :** "+reste.join(":").trim(),fixe:true});
+        continue;
+      }
+      const prev=lignes.at(-1);
+      if(prev && !prev.fixe && !/[.!?:]$/.test(prev.s)) prev.s+=" "+s;
+      else lignes.push({s});
+    }
+  }
+  // Rubrique non lue : ne surtout pas mettre le PDF à la corbeille
+  for(const nom of ["Résultats","Conclusion"]) {
+    if(!sections.some(x=>x.titre===nom && x.lignes.length)) throw Error("rubrique « "+nom+" » illisible (Jean Perrin). PDF conservé.");
+  }
+  const out=["# "+(titre || "Imagerie Jean Perrin")];
+  if(date) out.push("","Examen du "+date);
+  for(const x of sections) if(x.lignes.length) out.push("","### "+x.titre,"",x.lignes.map(l=>l.s.trimEnd()).join("\n").trim());
+  if(signataire) out.push("","Signataire : "+signataire);
+  return out.join("\n").replace(/\n{3,}/g,"\n\n").trim();
+}
+
 function formatSpecial(pages,md) {
+  const jeanPerrin=imagerieJeanPerrin(pages);
+  if(jeanPerrin) return jeanPerrin;
   const premier=pages[0]?.items.find(t=>t.str?.trim() && t.transform[5]>740)?.str.trim();
   if(estFichePathologie(md) || (/^Pathologie$/i.test(premier) && /\bIntervenant\b/i.test(md))) {
     const contenu=md.replace(/^(?:(?:#{1,6}[ \t]+)?(?:\*\*)?(?:Pathologie[ \t]*:?|Service[ \t]*:[^\n]*|Patient[ \t]*:[^\n]*)(?:\*\*)?\s*\n)+/i,"");
@@ -8653,7 +8733,7 @@ class PdfMdPlugin extends Plugin {
         } else {
           await this.app.vault.trash(pdfFile, false);
         }
-        const type = bodyMarkdown.match(/^#{1,3} (Pathologie|Consultation|Compte rendu d’hospitalisation|(?:SCANNER|RADIOGRAPHIE|ECHOGRAPHIE|ÉCHOGRAPHIE|IRM|DOPPLER|MAMMOGRAPHIE|SÉNOLOGIE|SENOLOGIE)[^\n]*)\s*$/im)?.[1];
+        const type = bodyMarkdown.match(/^#{1,3} (Pathologie|Consultation|Compte rendu d’hospitalisation|(?:TEP|Imagerie Jean Perrin|SCANNER|RADIOGRAPHIE|ECHOGRAPHIE|ÉCHOGRAPHIE|IRM|DOPPLER|MAMMOGRAPHIE|SÉNOLOGIE|SENOLOGIE)[^\n]*)\s*$/im)?.[1];
         new Notice(type ? "FHR · "+type+" · "+createdFile.path : "FHR créée : "+createdFile.path, 4000);
       } else {
         new Notice(`Note créée : ${createdFile.path}`, 4000);
@@ -8720,6 +8800,7 @@ PdfMdPlugin._test = {
   formatSpecial,
   courrierMontpied,
   imagerieRiom,
+  imagerieJeanPerrin,
   baisserCasseSiMajuscules,
   convertPagesToMarkdown,
   groupItemsIntoLines,
