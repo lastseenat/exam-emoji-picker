@@ -712,7 +712,7 @@ function companionFilesDir(file) {
 class CyberLabPlugin extends Plugin {
   onload() {
     this.convertingPaths = new Set();
-    this.timers = new Set();
+    this.timers = new Map();
 
     this.addCommand({
       id: "convertir-cyberlab-actif",
@@ -745,22 +745,43 @@ class CyberLabPlugin extends Plugin {
     );
 
     // Conversion automatique dès qu'un export CyberLab (.html/.htm/.txt) est déposé dans le coffre
-    this.registerEvent(
-      this.app.vault.on("create", (file) => {
-        if (!(file instanceof TFile) || !EXTENSIONS_SOURCE.has(file.extension.toLowerCase())) return;
-        const timer = window.setTimeout(() => {
-          this.timers.delete(timer);
-          if (this.app.vault.getAbstractFileByPath(file.path) instanceof TFile) {
-            this.convertFile(file, { open: true, warnIfNotCyberLab: false });
-          }
-        }, DELAI_CREATION_MS);
-        this.timers.add(timer);
-      })
-    );
+    // « modify » aussi : le navigateur peut créer un fichier vide puis le remplir bien plus tard
+    this.registerEvent(this.app.vault.on("create", (file) => this.planifier(file)));
+    this.registerEvent(this.app.vault.on("modify", (file) => this.planifier(file)));
+  }
+
+  // Attend que la taille du fichier ne bouge plus avant de le convertir ; chaque écriture relance l'attente
+  planifier(file) {
+    if (!(file instanceof TFile) || !EXTENSIONS_SOURCE.has(file.extension.toLowerCase())) return;
+    const path = file.path;
+    const avertir =
+      this.app.workspace.layoutReady && /^html?$/i.test(file.extension) && !/_(files|fichiers)\//i.test(path);
+    const taille = async () => {
+      const st = await this.app.vault.adapter.stat(path);
+      return st ? st.size : 0;
+    };
+    const attendre = (avant) => {
+      window.clearTimeout(this.timers.get(path));
+      const timer = window.setTimeout(async () => {
+        try {
+          const t = await taille();
+          if (this.timers.get(path) !== timer) return;
+          if (t && t !== avant) return attendre(t);
+          this.timers.delete(path);
+          // Encore vide : le prochain « modify » relancera
+          if (!t || !(this.app.vault.getAbstractFileByPath(path) instanceof TFile)) return;
+          await this.convertFile(file, { open: true, warnIfNotCyberLab: avertir });
+        } catch (err) {
+          console.error("[Outils hospit / cyberlab] Attente du fichier :", err);
+        }
+      }, DELAI_CREATION_MS);
+      this.timers.set(path, timer);
+    };
+    attendre(-1);
   }
 
   onunload() {
-    for (const t of this.timers) window.clearTimeout(t);
+    for (const t of this.timers.values()) window.clearTimeout(t);
     this.timers.clear();
   }
 
