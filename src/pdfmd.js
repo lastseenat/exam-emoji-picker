@@ -951,17 +951,19 @@ class MaskEditor extends Modal {
   }
   onClose() {
     this.closed = true;
-    this.task?.destroy();
+    this.observer?.disconnect();
+    // Un enregistrement lancé va au bout même si la fenêtre est fermée
+    if (!this.saving) this.task?.destroy();
     this.contentEl.empty();
   }
   error(e) {
     if (!this.closed) this.status.textContent = "Erreur PDF — "+e.message;
   }
-  async render(i) {
+  async render(i, apercu = false) {
     const page = await this.pdf.getPage(i+1);
     const state = this.states[i], rotation = page.rotate;
     const {width,height} = page.getViewport({scale:1,rotation});
-    const scale = Math.min(3, Math.sqrt(14000000/(width*height)), 8000/Math.max(width,height));
+    const scale = Math.min(3, Math.sqrt((apercu ? 4000000 : 14000000)/(width*height)), 8000/Math.max(width,height));
     const viewport = page.getViewport({scale,rotation});
     const canvas = document.createElement("canvas");
     canvas.width = Math.ceil(viewport.width);
@@ -969,88 +971,111 @@ class MaskEditor extends Modal {
     const ctx = canvas.getContext("2d",{alpha:false});
     await page.render({canvasContext:ctx,viewport,background:"white"}).promise;
     ctx.fillStyle = "#000";
-    for (const [x,y,r,b] of state.boxes) {
+    // Dans l'aperçu, les rectangles sont posés par-dessus la page pour pouvoir être annulés
+    for (const [x,y,r,b] of apercu ? [] : state.boxes) {
       const l = Math.floor(x*canvas.width), t = Math.floor(y*canvas.height);
       ctx.fillRect(l,t,Math.ceil(r*canvas.width)-l,Math.ceil(b*canvas.height)-t);
     }
     return {canvas,width,height};
   }
+  // Toutes les pages à la suite, dessinées seulement à l'approche de l'écran
   async preview() {
-    const samePage = this.shown === this.index;
-    const {scrollLeft,scrollTop} = this.frame;
-    this.shown = this.index;
-    this.bar.empty();
-    this.frame.empty();
     this.status.textContent = "Chargement…";
-    try {
-      const {canvas} = await this.render(this.index);
-      if (this.closed) return;
-      const s = this.states[this.index];
-      const sheet = this.frame.createDiv();
-      sheet.style.width = '100%';
-      sheet.append(canvas);
-      if (samePage) this.frame.scrollTo(scrollLeft,scrollTop);
-      const outline = sheet.createDiv();
-      let start;
-      const point = e => {
-        const rect = canvas.getBoundingClientRect();
-        return [(e.clientX-rect.left)/rect.width,(e.clientY-rect.top)/rect.height].map(v=>Math.max(0,Math.min(1,v)));
-      };
-      const box = e => {
-        const [x,y] = point(e), [a,b] = start;
-        return [Math.min(a,x),Math.min(b,y),Math.max(a,x),Math.max(b,y)];
-      };
-      canvas.onpointerdown = e => {
-        if (this.saving || !e.isPrimary || e.button !== 0) return;
-        canvas.setPointerCapture(e.pointerId);
-        start = point(e);
-      };
-      canvas.onpointermove = e => {
-        if (!start || !e.isPrimary) return;
-        const [x,y,r,b] = box(e);
-        outline.style.cssText = `left:${100*x}%;top:${100*y}%;width:${100*(r-x)}%;height:${100*(b-y)}%`;
-      };
-      canvas.onlostpointercapture = () => { start = null; outline.style.cssText = ""; };
-      canvas.onpointerup = e => {
-        if (!start || !e.isPrimary) return;
-        const coords = box(e), [x,y,r,b] = coords;
-        if (r>x && b>y) {
-          s.boxes.push(coords);
-          const mask = sheet.createDiv();
-          mask.style.cssText = `left:${100*x}%;top:${100*y}%;width:${100*(r-x)}%;height:${100*(b-y)}%`;
-          masks.push(mask);
-          update();
-        }
-      };
-      const button = (text,fn,disabled=false) => {
-        const b = this.bar.createEl("button",{text});
-        b.disabled = disabled;
-        b.onclick = fn;
-        return b;
-      };
-      const masks = [];
-      const undo = button("Annuler le dernier rectangle",()=>{
-        s.boxes.pop();
-        masks.pop().remove();
-        update();
-      });
-      const save = button("Enregistrer",()=>this.save());
-      save.classList.add("mod-cta");
-      const update = () => { undo.disabled = save.disabled = !s.boxes.length; };
+    const total = this.states.length, sheets = [], traces = [];
+    const button = (text,fn) => {
+      const b = this.bar.createEl("button",{text});
+      b.onclick = fn;
+      return b;
+    };
+    const undo = button("Annuler le dernier rectangle",()=>{
+      const {i,mask} = traces.pop();
+      this.states[i].boxes.pop();
+      mask.remove();
       update();
-      this.status.textContent = this.file.name+" · Page "+(this.index+1)+" — Tracez vos rectangles. Le masquage devient définitif à l’enregistrement.";
-    } catch(e) { this.error(e); }
+    });
+    const save = button("Enregistrer",()=>this.save());
+    save.classList.add("mod-cta");
+    const update = () => { undo.disabled = save.disabled = !traces.length; };
+    update();
+    for (let i=0; i<total; i++) {
+      const page = await this.pdf.getPage(i+1);
+      if (this.closed) return;
+      const {width,height} = page.getViewport({scale:1,rotation:page.rotate});
+      const sheet = this.frame.createDiv();
+      sheet.style.width = "100%";
+      const canvas = sheet.createEl("canvas");
+      canvas.width = canvas.height = 0;
+      canvas.style.aspectRatio = width+" / "+height;
+      this.tracer(sheet,canvas,i,mask=>{ traces.push({i,mask}); update(); });
+      sheets.push({sheet,canvas,visible:false,encours:false,dessine:false});
+    }
+    const dessiner = async (p,i) => {
+      if (p.encours || p.dessine) return;
+      p.encours = true;
+      try {
+        const {canvas} = await this.render(i,true);
+        if (this.closed || !p.visible) return;
+        p.canvas.width = canvas.width;
+        p.canvas.height = canvas.height;
+        p.canvas.getContext("2d").drawImage(canvas,0,0);
+        p.dessine = true;
+      } catch(e) { this.error(e); }
+      finally { p.encours = false; }
+    };
+    this.observer = new IntersectionObserver(entries=>{
+      for (const e of entries) {
+        const i = sheets.findIndex(p=>p.sheet===e.target), p = sheets[i];
+        p.visible = e.isIntersecting;
+        if (p.visible) dessiner(p,i);
+        else if (p.dessine) { p.canvas.width = p.canvas.height = 0; p.dessine = false; }
+      }
+    },{root:this.frame,rootMargin:"100% 0px"});
+    const depart = sheets[this.index]?.sheet;
+    if (depart) this.frame.scrollTop += depart.getBoundingClientRect().top-this.frame.getBoundingClientRect().top;
+    for (const p of sheets) this.observer.observe(p.sheet);
+    this.status.textContent = this.file.name+" · "+total+(total>1 ? " pages à faire défiler" : " page")+" — Tracez vos rectangles. Le masquage devient définitif à l’enregistrement.";
+  }
+  tracer(sheet,canvas,i,ajoute) {
+    const outline = sheet.createDiv();
+    const poser = (el,[x,y,r,b]) => { el.style.cssText = `left:${100*x}%;top:${100*y}%;width:${100*(r-x)}%;height:${100*(b-y)}%`; };
+    let start;
+    const point = e => {
+      const rect = canvas.getBoundingClientRect();
+      return [(e.clientX-rect.left)/rect.width,(e.clientY-rect.top)/rect.height].map(v=>Math.max(0,Math.min(1,v)));
+    };
+    const box = e => {
+      const [x,y] = point(e), [a,b] = start;
+      return [Math.min(a,x),Math.min(b,y),Math.max(a,x),Math.max(b,y)];
+    };
+    canvas.onpointerdown = e => {
+      if (this.saving || !e.isPrimary || e.button !== 0) return;
+      canvas.setPointerCapture(e.pointerId);
+      start = point(e);
+    };
+    canvas.onpointermove = e => { if (start && e.isPrimary) poser(outline,box(e)); };
+    canvas.onlostpointercapture = () => { start = null; outline.style.cssText = ""; };
+    canvas.onpointerup = e => {
+      if (!start || !e.isPrimary || this.saving) return;
+      const coords = box(e), [x,y,r,b] = coords;
+      if (!(r>x && b>y)) return;
+      this.states[i].boxes.push(coords);
+      const mask = sheet.createDiv();
+      poser(mask,coords);
+      ajoute(mask);
+    };
   }
   async save() {
-    if (!this.states[this.index].boxes.length || this.saving) return;
+    if (!this.states.some(s=>s.boxes.length) || this.saving) return;
     this.saving = true;
-    this.bar.empty();
+    this.bar.style.display = "none";
+    const avancement = new Notice("Masquage en cours…",0);
     try {
       const ocr = new LocalOcr(), layers = [];
       let data, failed = false;
       try {
         data = await flattenedPdf(this.states.length,async i=>{
           this.status.textContent = "Masquage et OCR · Page "+(i+1)+" / "+this.states.length;
+          avancement.setMessage("Masquage en cours… page "+(i+1)+" / "+this.states.length);
           const rendered = await this.render(i);
           if(!failed) {
             try {
@@ -1073,13 +1098,20 @@ class MaskEditor extends Modal {
       const vault = this.app.vault;
       const same = (a,b)=>a.byteLength===b.byteLength && a.every((v,i)=>v===b[i]);
       const current = new Uint8Array(await vault.readBinary(this.file));
-      if(this.closed) return;
       if(this.file.path!==this.path || !same(current,this.original)) throw Error("Fichier modifié entre-temps. Rouvrez-le.");
       await vault.modifyBinary(this.file,data);
       if(!same(new Uint8Array(await vault.readBinary(this.file)),new Uint8Array(data))) throw Error("Écriture à vérifier sur disque");
       new Notice(failed ? "PDF masqué enregistré sans texte OCR exploitable" : "PDF masqué enregistré avec OCR");
-      this.close();
-    } catch(e) { this.error(e); }
+      this.saving = false;
+      if (this.closed) this.task?.destroy();
+      else this.close();
+    } catch(e) {
+      this.saving = false;
+      this.bar.style.display = "";
+      new Notice("PDF non masqué : "+e.message,8000);
+      if (this.closed) this.task?.destroy();
+      else this.error(e);
+    } finally { avancement.hide(); }
   }
 }
 
@@ -1185,6 +1217,9 @@ function nettoyerUrgences(text,pages) {
     .replace(/^### Antécédents\n+\/Allergies déclarés à l['’]accueil par le patient\s*:\s*Aucun\/ Aucune[ \t]*$/gim,"")
     .replace(/^### Antécédents\n+validés par le médecin\s*:\s*(?=Surveillances et constantes)/gim,"")
     .replace(/^(?:#+\s*)?(?:Observations?(?: médicales| paramédicales| de sortie)?|Administrations\/Réalisation d['’]actes ou d['’]imageries)\s*:[ \t]*$/gim,"")
+    .replace(/^### Antécédents\n+\/Allergies déclarés à l['’]accueil par le patient\s*:[ \t]*/gim,"### Antécédents et allergies déclarés à l’accueil\n\n")
+    .replace(/^### Antécédents\n+validés par le médecin\s*:\s*(?:### Antécédents\n+PERSONNELS\s*:[ \t]*)?/gim,"### Antécédents validés par le médecin\n\n")
+    .replace(/^(?:\*{1,3})?Observation d['’]entrée\s*:(?:\*{1,3})?[ \t]*(?=\S)/gim,"### Observation d’entrée\n\n")
     .replace(/ *\(faire bon papier\)/gi,"")
     .replace(/^(?:#+\s*)?[A-Z]\d\d(?:\.[\dA-Z.+-]+)? +[-–] +[^\n]+$/gm,"")
     .replace(/^Ordonnance de sortie\s*:\s*(?=Orientation\s*:|$)/gim,"")
@@ -1899,6 +1934,7 @@ class PdfMdPlugin extends Plugin {
   }
 
   onunload() {
+    for (const retirer of this.retirerRetours || []) retirer();
     document.querySelectorAll(".oh-mask-btn,.oh-rotate-btn").forEach(el=>el.remove());
     document.querySelectorAll("." + CLS + ", ." + CLS_FHR).forEach((el) => el.remove());
   }
@@ -2032,6 +2068,8 @@ class PdfMdPlugin extends Plugin {
     try {
       const settings = await this.readSettings();
       const arrayBuffer = await this.app.vault.readBinary(pdfFile);
+      const cheminPdf = pdfFile.path;
+      const copiePdf = fhr ? arrayBuffer.slice(0) : null; // PDF.js vide l'original
       const pdfjsLib = await loadPdfJs();
       const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) });
       pdfDoc = await loadingTask.promise;
@@ -2075,6 +2113,7 @@ class PdfMdPlugin extends Plugin {
       const existing = this.app.vault.getAbstractFileByPath(targetPath);
 
       let createdFile;
+      const ancienne = fhr && existing instanceof TFile ? await this.app.vault.read(existing) : null;
       if (existing instanceof TFile) {
         await this.app.vault.modify(existing, finalContent);
         createdFile = existing;
@@ -2103,6 +2142,7 @@ class PdfMdPlugin extends Plugin {
         } else {
           await this.app.vault.trash(pdfFile, false);
         }
+        this.proposerRetour({ note: createdFile, texte: finalContent, ancienne, chemin: cheminPdf, data: copiePdf });
         const type = bodyMarkdown.match(/^#{1,3} (Pathologie|Consultation|Compte rendu d’hospitalisation|(?:TEP|Imagerie Jean Perrin|Imagerie Montpied|Biologie Biomnis|SCANNER|RADIOGRAPHIE|ECHOGRAPHIE|ÉCHOGRAPHIE|IRM|DOPPLER|MAMMOGRAPHIE|SÉNOLOGIE|SENOLOGIE)[^\n]*)\s*$/im)?.[1];
         new Notice(type ? "FHR · "+type+" · "+createdFile.path : "FHR créée : "+createdFile.path, 4000);
       } else {
@@ -2124,6 +2164,63 @@ class PdfMdPlugin extends Plugin {
         }
       }
       this.convertingPaths.delete(pdfFile.path);
+    }
+  }
+
+  // Bouton « Retour PDF » en haut de la note, dix minutes au plus, copie gardée en mémoire seulement
+  proposerRetour(retour) {
+    const boutons = [];
+    let minuteur, ecoute;
+    const retirer = () => {
+      clearTimeout(minuteur);
+      if (ecoute) this.app.workspace.offref(ecoute);
+      for (const b of boutons) b.remove();
+      boutons.length = 0;
+      retour.data = null;
+    };
+    const poser = () => {
+      for (const b of boutons) b.remove();
+      boutons.length = 0;
+      this.app.workspace.iterateAllLeaves((leaf) => {
+        const view = leaf.view;
+        if (view?.getViewType() !== "markdown" || view.file?.path !== retour.note.path) return;
+        const b = view.addAction("undo-2", "Revenir au PDF d'origine", async () => {
+          if (retour.encours || !retour.data) return;
+          retour.encours = true;
+          try {
+            await this.revenirAuPdf(retour, leaf);
+            retirer();
+          } catch (e) {
+            new Notice("Retour au PDF impossible : " + e.message, 8000);
+          } finally { retour.encours = false; }
+        });
+        b.classList.add("oh-retour-pdf");
+        b.textContent = "Retour PDF";
+        boutons.push(b);
+      });
+    };
+    this.retirerRetours = (this.retirerRetours || []).concat(retirer);
+    minuteur = setTimeout(retirer, 600000);
+    ecoute = this.app.workspace.on("file-open", poser);
+    poser();
+  }
+
+  async revenirAuPdf({ note, texte, ancienne, chemin, data }, leaf) {
+    const vault = this.app.vault;
+    if (vault.getAbstractFileByPath(chemin)) throw Error("un fichier existe déjà à " + chemin);
+    const pdf = await vault.createBinary(chemin, data.slice(0));
+    const ecrit = new Uint8Array(await vault.readBinary(pdf)), voulu = new Uint8Array(data);
+    if (ecrit.length !== voulu.length || !ecrit.every((v, i) => v === voulu[i])) throw Error("PDF mal réécrit, note conservée");
+    const intacte = (await vault.read(note)) === texte;
+    await leaf.openFile(pdf);
+    if (!intacte) {
+      new Notice("PDF restauré. La note a été modifiée depuis, elle est gardée.", 6000);
+    } else if (ancienne !== null) {
+      await vault.modify(note, ancienne);
+      new Notice("PDF restauré, note précédente remise en place.", 4000);
+    } else {
+      await this.app.fileManager.trashFile(note);
+      new Notice("PDF restauré, note FHR mise à la corbeille.", 4000);
     }
   }
 
