@@ -1,4 +1,4 @@
-const { MarkdownView, Menu, Notice, Plugin, TFile, setIcon } = require("obsidian");
+const { MarkdownRenderChild, MarkdownView, Menu, Notice, Plugin, TFile, setIcon } = require("obsidian");
 
 // Tableau des examens : boutons de catégorie au-dessus (🧂, 🧪, 🩸…), un clic n'affiche que cette catégorie (la première par défaut).
 // Les dates (ligne d'en-tête) et la colonne Examen restent visibles pendant le défilement (voir filtres.css).
@@ -40,6 +40,18 @@ function isExamTable(table) {
 const COAG_RE = /^(tp|inr|tca|quick|temps de quick|taux de prothrombine|(taux de )?fibrinogene|d-? ?dimeres?|f(ii|v|vii|viii|ix|x|xi|xii)|facteurs? (ii|v|vii|viii|ix|x|xi|xii)|antithrombine|(activite )?anti-?xa|anticoagulant circulant)(?![a-z0-9])/;
 const estCoag = (nom) =>
   COAG_RE.test((nom || "").replace(/[\p{Extended_Pictographic}\uFE0F]/gu, "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim());
+
+// Commentaires des biologies importées (bloc « commentaires-bio » sous le tableau) : ceux de la catégorie affichée,
+// et ceux dont la catégorie n'a pas de bouton. etat : { chosen, cats } du tableau, absent tant qu'il n'est pas prêt
+function commentairesVisibles(source, etat) {
+  return source.split("\n").map((l) => {
+    const m = l.trim().match(/^(\p{Extended_Pictographic}\uFE0F?)\s*(.*?) (\([^()]*\)) : (.*)$/u);
+    if (!m) return null;
+    let cat = m[1].replace(/\uFE0F/g, "");
+    if ((cat === "🩸" || cat === "🧪") && estCoag(m[2])) cat = "🔴";
+    return { cat, label: m[2], dates: m[3], texte: m[4] };
+  }).filter((c) => c && (!etat || !etat.chosen || c.cat === etat.chosen || !etat.cats.includes(c.cat)));
+}
 
 // Catégorie de chaque ligne : premier émoji trouvé dans ses cases, sinon celle de la ligne précédente (cases fusionnées).
 function categorize(table) {
@@ -662,6 +674,30 @@ module.exports = class ExamFiltresPlugin extends Plugin {
 
   onload() {
     this.decharge = false; // passe à true au déchargement : les observateurs de tableaux s'arrêtent
+    this.etats = new Map(); // chemin de la note -> { chosen, cats } affichés
+    this.commentaires = new Set(); // blocs « commentaires-bio » affichés
+    this.registerMarkdownCodeBlockProcessor("commentaires-bio", (source, el, ctx) => {
+      const bloc = {
+        path: ctx.sourcePath,
+        dessiner: () => {
+          const liste = commentairesVisibles(source, this.etats.get(ctx.sourcePath));
+          el.empty();
+          el.style.display = liste.length ? "" : "none";
+          if (!liste.length) return;
+          const ul = el.createEl("ul");
+          for (const c of liste) {
+            const li = ul.createEl("li");
+            li.createEl("strong", { text: c.label });
+            li.append(" " + c.dates + " : " + c.texte);
+          }
+        },
+      };
+      const enfant = new MarkdownRenderChild(el);
+      enfant.onload = () => this.commentaires.add(bloc);
+      enfant.onunload = () => this.commentaires.delete(bloc);
+      ctx.addChild(enfant);
+      bloc.dessiner();
+    });
     this.choix = new Map(); // chemin de la note -> catégorie choisie ("" = tout)
     this.anciennes = new Set(); // notes dont les prélèvements de plus d'un mois sont affichés
     // Examen ajouté par le bouton + (examens.js) : le filtre passe sur sa catégorie, sinon il restait sur une autre
@@ -1137,6 +1173,8 @@ module.exports = class ExamFiltresPlugin extends Plugin {
       const cats = [...new Set(rows.map((r) => r.cat).filter(Boolean))];
       let chosen = this.choix.get(path) || "";
       if (!cats.includes(chosen)) chosen = cats[0] || "";
+      this.etats.set(path, { chosen, cats });
+      for (const b of this.commentaires) if (b.path === path) b.dessiner();
       bar.empty();
       for (const c of cats) {
         const b = bar.createEl("button", { cls: "exam-filtre-bouton", text: c, attr: { title: "N'afficher que " + c } });
@@ -1250,4 +1288,4 @@ module.exports = class ExamFiltresPlugin extends Plugin {
   }
 };
 
-module.exports._test = { marquerArretes, copyButton, PARTIES, antecedentCase, ligneAntecedent, categorize, corpsDe, texteDe, masquerColonnesVides, colonnesAnciennes, jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };
+module.exports._test = { commentairesVisibles, marquerArretes, copyButton, PARTIES, antecedentCase, ligneAntecedent, categorize, corpsDe, texteDe, masquerColonnesVides, colonnesAnciennes, jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };

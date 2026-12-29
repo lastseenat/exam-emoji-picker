@@ -149,6 +149,8 @@ function cleAntiXa(nom, unit) {
   return "antixa";
 }
 
+const UNITES_USUELLES = { b12: "pmol/l", b9: "nmol/l" };
+
 function cleExamen(rawName, unit = "") {
   const withoutEmoji = cleanText(rawName).replace(/\p{Extended_Pictographic}\uFE0F?/gu, "").trim();
   const xa = cleAntiXa(withoutEmoji, unit);
@@ -161,7 +163,9 @@ function cleExamen(rawName, unit = "") {
   if (!parRaw) return canon;
   const parNorm = normBasic(parRaw).replace(/\s/g, "").replace(/µ/g, "u");
   // Garder les variantes d'unité distinctes (ex. Glycémie (mmol/L) ≠ Glycémie)
-  if (/^(%|mmol\/l|g\/l|mg\/l|ug\/l|pmol\/l|ng\/ml|ng\/l|ui\/l|u\/l|g\/dl|giga\/l|tera\/l)$/.test(parNorm)) {
+  // « B12 (pmol/L) » et « B12 » : la même ligne, c'est l'unité usuelle
+  if (UNITES_USUELLES[canon] === parNorm) return canon;
+  if (/^(%|pg\/ml|nmol\/l|mmol\/l|g\/l|mg\/l|ug\/l|pmol\/l|ng\/ml|ng\/l|ui\/l|u\/l|g\/dl|giga\/l|tera\/l)$/.test(parNorm)) {
     return `${canon}::${parNorm}`;
   }
   return canon;

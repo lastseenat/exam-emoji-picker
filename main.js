@@ -3034,7 +3034,7 @@ module.exports._internals = { rangClasse, findTables, sortTables, sortDataRows, 
 // ===== Tableau des examens : boutons de catégorie, dates et colonne Examen fixes (src/filtres.js) =====
 const module_filtres = (function () {
   const module = { exports: {} };
-const { MarkdownView, Menu, Notice, Plugin, TFile, setIcon } = require("obsidian");
+const { MarkdownRenderChild, MarkdownView, Menu, Notice, Plugin, TFile, setIcon } = require("obsidian");
 
 // Tableau des examens : boutons de catégorie au-dessus (🧂, 🧪, 🩸…), un clic n'affiche que cette catégorie (la première par défaut).
 // Les dates (ligne d'en-tête) et la colonne Examen restent visibles pendant le défilement (voir filtres.css).
@@ -3076,6 +3076,18 @@ function isExamTable(table) {
 const COAG_RE = /^(tp|inr|tca|quick|temps de quick|taux de prothrombine|(taux de )?fibrinogene|d-? ?dimeres?|f(ii|v|vii|viii|ix|x|xi|xii)|facteurs? (ii|v|vii|viii|ix|x|xi|xii)|antithrombine|(activite )?anti-?xa|anticoagulant circulant)(?![a-z0-9])/;
 const estCoag = (nom) =>
   COAG_RE.test((nom || "").replace(/[\p{Extended_Pictographic}\uFE0F]/gu, "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim());
+
+// Commentaires des biologies importées (bloc « commentaires-bio » sous le tableau) : ceux de la catégorie affichée,
+// et ceux dont la catégorie n'a pas de bouton. etat : { chosen, cats } du tableau, absent tant qu'il n'est pas prêt
+function commentairesVisibles(source, etat) {
+  return source.split("\n").map((l) => {
+    const m = l.trim().match(/^(\p{Extended_Pictographic}\uFE0F?)\s*(.*?) (\([^()]*\)) : (.*)$/u);
+    if (!m) return null;
+    let cat = m[1].replace(/\uFE0F/g, "");
+    if ((cat === "🩸" || cat === "🧪") && estCoag(m[2])) cat = "🔴";
+    return { cat, label: m[2], dates: m[3], texte: m[4] };
+  }).filter((c) => c && (!etat || !etat.chosen || c.cat === etat.chosen || !etat.cats.includes(c.cat)));
+}
 
 // Catégorie de chaque ligne : premier émoji trouvé dans ses cases, sinon celle de la ligne précédente (cases fusionnées).
 function categorize(table) {
@@ -3698,6 +3710,30 @@ module.exports = class ExamFiltresPlugin extends Plugin {
 
   onload() {
     this.decharge = false; // passe à true au déchargement : les observateurs de tableaux s'arrêtent
+    this.etats = new Map(); // chemin de la note -> { chosen, cats } affichés
+    this.commentaires = new Set(); // blocs « commentaires-bio » affichés
+    this.registerMarkdownCodeBlockProcessor("commentaires-bio", (source, el, ctx) => {
+      const bloc = {
+        path: ctx.sourcePath,
+        dessiner: () => {
+          const liste = commentairesVisibles(source, this.etats.get(ctx.sourcePath));
+          el.empty();
+          el.style.display = liste.length ? "" : "none";
+          if (!liste.length) return;
+          const ul = el.createEl("ul");
+          for (const c of liste) {
+            const li = ul.createEl("li");
+            li.createEl("strong", { text: c.label });
+            li.append(" " + c.dates + " : " + c.texte);
+          }
+        },
+      };
+      const enfant = new MarkdownRenderChild(el);
+      enfant.onload = () => this.commentaires.add(bloc);
+      enfant.onunload = () => this.commentaires.delete(bloc);
+      ctx.addChild(enfant);
+      bloc.dessiner();
+    });
     this.choix = new Map(); // chemin de la note -> catégorie choisie ("" = tout)
     this.anciennes = new Set(); // notes dont les prélèvements de plus d'un mois sont affichés
     // Examen ajouté par le bouton + (examens.js) : le filtre passe sur sa catégorie, sinon il restait sur une autre
@@ -4173,6 +4209,8 @@ module.exports = class ExamFiltresPlugin extends Plugin {
       const cats = [...new Set(rows.map((r) => r.cat).filter(Boolean))];
       let chosen = this.choix.get(path) || "";
       if (!cats.includes(chosen)) chosen = cats[0] || "";
+      this.etats.set(path, { chosen, cats });
+      for (const b of this.commentaires) if (b.path === path) b.dessiner();
       bar.empty();
       for (const c of cats) {
         const b = bar.createEl("button", { cls: "exam-filtre-bouton", text: c, attr: { title: "N'afficher que " + c } });
@@ -4286,7 +4324,7 @@ module.exports = class ExamFiltresPlugin extends Plugin {
   }
 };
 
-module.exports._test = { marquerArretes, copyButton, PARTIES, antecedentCase, ligneAntecedent, categorize, corpsDe, texteDe, masquerColonnesVides, colonnesAnciennes, jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };
+module.exports._test = { commentairesVisibles, marquerArretes, copyButton, PARTIES, antecedentCase, ligneAntecedent, categorize, corpsDe, texteDe, masquerColonnesVides, colonnesAnciennes, jourSemaine, ajouterColonne, ajouterPartie, partieRang, dayText, bioText, traitement, withUnit, unitOf, dateOf };
 
   return module.exports;
 })();
@@ -9372,7 +9410,8 @@ const LIBELLES_EXCLUS = [
   /^reference\b/,
   /^commentaire general\b/,
   /^commentaire biotine$/,
-  /^commentaire ckd\s*-?\s*epi\b/,
+  /^commentaire ckd?\s*-?\s*epi\b/,
+  /^commentaire (na optimise|tropo(nine)? haute sensibilite)\b/,
   // Textes types du laboratoire (normes, méthode, images), sans rien sur le patient
   /^interpretation\s+(irc|dfg|25\s*-?\s*ohd|b12|b9|folates|ferritine|pct|t3l|t4l|tsh|troponine)\b/,
   /^val\.?\s*ref\b/,
@@ -9410,8 +9449,11 @@ const LIBELLES_EXCLUS = [
 
 // Renseignements qui accompagnent un dosage d'anticoagulant (discipline Coagulation seulement)
 const RENS_ANTICOAGULANT_RE = /^(traitement\s*:?|type d['’]hbpm|posologie|heure administration traitement)$/;
-// Conclusion écrite sous le tableau plutôt que dans une case
-const CONCLUSION_RE = /^cofacteurs? du tp\b/;
+// Textes (conclusions, commentaires, interprétations) : écrits sous le tableau, donc jamais repris par la fusion
+const TEXTE_RE = /^(cofacteurs? du tp|conclusion|commentaire|interpretation|remarque|technique)\b|\bconclusion$/;
+const TEXTE_LONG = 40;
+// Note de méthode du laboratoire, rendue sous un libellé « - »
+const TEXTE_TYPE_RE = /^la valeur de la crp mesuree est corrigee/;
 
 const STATUTS_AUTORISES = new Map([
   ["partiel", "partiel"],
@@ -9544,6 +9586,9 @@ const ALIAS_LIBELLES = new Map([
   ["cholesterol total", "Cholestérol total"],
   ["cholesterol hdl", "HDL"],
   ["cholesterol ldl", "LDL"],
+  ["ldl calcule", "LDL"],
+  ["calcul cholesterol non hdl", "Cholestérol non-HDL"],
+  ["digoxine (taux residuel)", "Digoxine"],
   ["triglycerides", "Triglycérides"],
   // Gaz du sang
   ["ph", "pH"],
@@ -9614,14 +9659,100 @@ function harmoniserLibelle(label, unit) {
 // DFG : « mL/min/1.73m² » devient « mL/min »
 const harmoniserUnite = (unit) => unit.replace(/\s*\/\s*1[.,]73\s*m\s*(?:²|2)/i, "");
 
-// Examens rendus dans deux unités : la ligne « soit » double la première, celle des fiches et des normes
-// (B12 pmol/L, B9 nmol/L, PTH ng/L, vitamine D µg/L)
-const DOUBLES_UNITES = [
-  [/^(vitamine b12|b12|vitamine b9|b9|folates( seriques)?)$/, /^[pn]g\/ml$/],
-  [/^pth( intacte)?$/, /^pmol\/l$/],
-  [/^(25[ -]oh )?vitamine d$/, /^nmol\/l$/],
-];
-const estDoubleUnite = (nom, unit) => DOUBLES_UNITES.some(([n, u]) => n.test(norm(nom)) && u.test(norm(unit)));
+// Examens rendus dans deux unités : [examen, unité gardée (celle des fiches et des normes), unité retirée]
+const DOUBLES_UNITES = new Map([
+  ["B12", ["pmol/l", "pg/ml"]],
+  ["B9", ["nmol/l", "ng/ml"]],
+  ["PTH", ["ng/l", "pmol/l"]],
+  ["Vitamine D", ["µg/l", "nmol/l"]],
+  ["Fer", ["µmol/l", "mg/l"]],
+  ["Urée", ["mmol/l", "g/l"]],
+  ["Créatinine", ["µmol/l", "mg/l"]],
+  ["Calcium", ["mmol/l", "mg/l"]],
+  ["Digoxine", ["ng/ml", "nmol/l"]],
+  ["Cholestérol total", ["g/l", "mmol/l"]],
+  ["Cholestérol non-HDL", ["g/l", "mmol/l"]],
+  ["HDL", ["g/l", "mmol/l"]],
+  ["LDL", ["g/l", "mmol/l"]],
+  ["Triglycérides", ["g/l", "mmol/l"]],
+  ["HbA1c", ["%", "mmol/mol"]],
+]);
+const uniteDe = (o) => norm(o.unit).replace(/\u03bc/g, "µ").replace(/\s/g, "");
+const sansUnite = (label) => (norm(label) === "calcul ifcc" ? "HbA1c" : harmoniserLibelle(label.replace(/\s*\([^)]*\)$/, "").trim(), ""));
+
+// La ligne dans l'autre unité n'est retirée que si l'unité gardée a une valeur à chacune de ses dates
+function unifierUnites(observations) {
+  const gardees = (nom) => observations.filter((o) => sansUnite(o.label) === nom && uniteDe(o) === DOUBLES_UNITES.get(nom)[0]);
+  const out = observations.filter((o) => {
+    const nom = sansUnite(o.label);
+    const d = DOUBLES_UNITES.get(nom);
+    if (!d || uniteDe(o) !== d[1]) return true;
+    const g = gardees(nom);
+    return !o.values.every((v, i) => !v || g.some((x) => x.values[i]));
+  });
+  return out.map((o) => {
+    const nom = sansUnite(o.label);
+    const d = DOUBLES_UNITES.get(nom);
+    return d && uniteDe(o) === d[0] ? { ...o, label: nom } : o;
+  });
+}
+
+// Prélèvement d'urines : CyberLab y nomme les examens comme dans le sang (« Potassium » à 24). Reconnu à la diurèse, à un
+// rapport sur la créatinine (mg/mmol) ou à une créatinine en mmol/L, sans aucun dosage sanguin dans la même colonne
+const URINAIRES = new Set(["Na", "K", "Chlore", "Urée", "Créatinine", "Calcium", "Phosphore", "Mg", "Protéines", "Albumine", "Glycémie", "Acide urique"]);
+function separerUrines(observations) {
+  const urinaire = (o) => norm(o.label) === "diurese" || uniteDe(o) === "mg/mmol" || (o.label === "Créatinine" && uniteDe(o) === "mmol/l");
+  const sanguin = (o) => ["DFG", "CRP", "Hb", "ASAT", "CO2", "Bicarbonates", "TA"].includes(o.label) || (o.label === "Créatinine" && uniteDe(o) === "µmol/l");
+  const n = observations.length ? observations[0].values.length : 0;
+  const cols = new Set();
+  for (let i = 0; i < n; i++)
+    if (observations.some((o) => o.values[i] && urinaire(o)) && !observations.some((o) => o.values[i] && sanguin(o))) cols.add(i);
+  if (!cols.size) return observations;
+  const sang = [];
+  const urines = [];
+  for (const o of observations) {
+    if (!URINAIRES.has(o.label) || !o.values.some((v, i) => v && cols.has(i))) {
+      sang.push(o);
+      continue;
+    }
+    urines.push({ ...o, emoji: "🧪", label: o.label + (o.label === "Protéines" ? " urinaires" : " urinaire"), values: o.values.map((v, i) => (cols.has(i) ? v : "")) });
+    const reste = { ...o, values: o.values.map((v, i) => (cols.has(i) ? "" : v)) };
+    if (reste.values.some(Boolean)) sang.push(reste);
+  }
+  return [...sang, ...urines];
+}
+
+// Sépare les textes du tableau, puis range unités et urines. textes : { label, idx (colonne), texte }
+function mettreEnForme(observations) {
+  const textes = [];
+  const lignes = [];
+  for (const o of observations) {
+    const estTexte = TEXTE_RE.test(norm(o.label));
+    const values = o.values.map((v, idx) => {
+      if (!v || (!estTexte && cleanInline(v).length <= TEXTE_LONG)) return v;
+      if (/^(⏳|➖|➕)$/.test(v)) return v;
+      const texte = cleanInline(v).replace(/\s*\*$/, "");
+      if (!TEXTE_TYPE_RE.test(norm(texte))) textes.push({ emoji: o.emoji, label: o.label.replace(/\s+conclusion$/i, ""), idx, texte });
+      return "";
+    });
+    if (values.some(Boolean)) lignes.push({ ...o, values });
+  }
+  return { observations: separerUrines(unifierUnites(lignes)), textes };
+}
+
+// Sous le tableau : bloc « commentaires-bio » (filtres.js), une ligne par texte avec toutes ses dates ; seuls ceux de la
+// catégorie choisie s'affichent. textes : { label, date, texte }, du plus ancien au plus récent
+function lignesTextes(textes) {
+  const groupes = new Map();
+  for (const t of textes) {
+    const k = t.label + "|" + t.texte;
+    if (!groupes.has(k)) groupes.set(k, { ...t, dates: [] });
+    const g = groupes.get(k);
+    if (!g.dates.includes(t.date)) g.dates.push(t.date);
+  }
+  if (!groupes.size) return [];
+  return ["", "```commentaires-bio", ...[...groupes.values()].map((g) => `${g.emoji} ${g.label} (${g.dates.join(", ")}) : ${g.texte}`), "```"];
+}
 
 function norm(s) {
   return String(s || "")
@@ -9947,7 +10078,6 @@ function parseCyberLabHtml(raw, opts = {}) {
   let currentSection = "";
   let lastKeptLabel = "";
   const observations = [];
-  const conclusions = [];
 
   for (const entry of rawEntries) {
     if (entry.kind === "discipline") {
@@ -9972,17 +10102,8 @@ function parseCyberLabHtml(raw, opts = {}) {
     }
 
     const unit = harmoniserUnite(extractUnit(entry.unitTd));
-    if (norm(label) === "soit" && estDoubleUnite(lastKeptLabel, unit)) continue;
     if (norm(currentDiscipline).includes("coagul") && RENS_ANTICOAGULANT_RE.test(norm(label))) {
       lastKeptLabel = "";
-      continue;
-    }
-    if (CONCLUSION_RE.test(norm(label))) {
-      lastKeptLabel = "";
-      orders.forEach((o, idx) => {
-        const texte = cleanInline(extractResultCell(entry.resultTds[idx]));
-        if (texte) conclusions.push({ order: o, texte });
-      });
       continue;
     }
     if (norm(label) === "soit" && lastKeptLabel) {
@@ -10026,16 +10147,18 @@ function parseCyberLabHtml(raw, opts = {}) {
     });
   }
 
+  const forme = mettreEnForme(observations);
+
   // Retirer les colonnes de prélèvements devenues totalement vides après filtrage (ex. colonne PDF uniquement)
   const keptColIdxs = orders
     .map((_, idx) => idx)
-    .filter((idx) => observations.some((o) => !!o.values[idx]))
+    .filter((idx) => forme.observations.some((o) => !!o.values[idx]))
     // Du plus ancien au plus récent (CyberLab fait l'inverse, y compris à heure égale)
     .reverse()
     .sort((a, b) => orderKey(orders[a]).localeCompare(orderKey(orders[b])));
 
   const keptOrders = keptColIdxs.map((idx) => orders[idx]);
-  const keptObs = observations.map((o) => ({
+  const keptObs = forme.observations.map((o) => ({
     discipline: o.discipline,
     section: o.section,
     label: o.label,
@@ -10044,8 +10167,11 @@ function parseCyberLabHtml(raw, opts = {}) {
     values: keptColIdxs.map((idx) => o.values[idx]),
   }));
 
-  conclusions.reverse().sort((a, b) => orderKey(a.order).localeCompare(orderKey(b.order)));
-  return { orders: keptOrders, observations: keptObs, conclusions, mode: layout.mode };
+  const textes = forme.textes
+    .map((t) => ({ ...t, order: orders[t.idx] }))
+    .reverse()
+    .sort((a, b) => a.label.localeCompare(b.label) || orderKey(a.order).localeCompare(orderKey(b.order)));
+  return { orders: keptOrders, observations: keptObs, textes, mode: layout.mode };
 }
 
 function orderKey(o) {
@@ -10098,13 +10224,9 @@ function formatMarkdown(data, anneeCourante) {
     lines.push(`| ${row.map(mdCell).join(" | ")} |`);
   }
 
-  lines.push(...lignesConclusions((data.conclusions || []).map((c) => [formaterDateEntete(c.order.date, anneeCourante), c.texte])));
+  lines.push(...lignesTextes((data.textes || []).map((t) => ({ ...t, date: formaterDateEntete(t.order.date, anneeCourante) }))));
   return lines.join("\n") + "\n";
 }
-
-// Sous le tableau : une puce par date, [date, texte] du plus ancien au plus récent
-const lignesConclusions = (items) =>
-  items.length ? ["", "**Cofacteurs du TP**", "", ...items.map(([date, texte]) => `- **${date}** : ${texte.replace(/\s*\*$/, "")}`)] : [];
 
 function companionFilesDir(file) {
   if (!file || !/^(html|htm)$/i.test(file.extension)) return "";
@@ -10296,10 +10418,8 @@ CyberLabPlugin._test = {
   harmoniserLibelle,
   harmoniserUnite,
   estLibelleExclu,
-  estDoubleUnite,
-  RENS_ANTICOAGULANT_RE,
-  CONCLUSION_RE,
-  lignesConclusions,
+  mettreEnForme,
+  lignesTextes,
   norm,
   arrondirSiDeuxChiffres,
   arrondirUnDecimal,
@@ -10997,6 +11117,8 @@ function cleAntiXa(nom, unit) {
   return "antixa";
 }
 
+const UNITES_USUELLES = { b12: "pmol/l", b9: "nmol/l" };
+
 function cleExamen(rawName, unit = "") {
   const withoutEmoji = cleanText(rawName).replace(/\p{Extended_Pictographic}\uFE0F?/gu, "").trim();
   const xa = cleAntiXa(withoutEmoji, unit);
@@ -11009,7 +11131,9 @@ function cleExamen(rawName, unit = "") {
   if (!parRaw) return canon;
   const parNorm = normBasic(parRaw).replace(/\s/g, "").replace(/µ/g, "u");
   // Garder les variantes d'unité distinctes (ex. Glycémie (mmol/L) ≠ Glycémie)
-  if (/^(%|mmol\/l|g\/l|mg\/l|ug\/l|pmol\/l|ng\/ml|ng\/l|ui\/l|u\/l|g\/dl|giga\/l|tera\/l)$/.test(parNorm)) {
+  // « B12 (pmol/L) » et « B12 » : la même ligne, c'est l'unité usuelle
+  if (UNITES_USUELLES[canon] === parNorm) return canon;
+  if (/^(%|pg\/ml|nmol\/l|mmol\/l|g\/l|mg\/l|ug\/l|pmol\/l|ng\/ml|ng\/l|ui\/l|u\/l|g\/dl|giga\/l|tera\/l)$/.test(parNorm)) {
     return `${canon}::${parNorm}`;
   }
   return canon;
