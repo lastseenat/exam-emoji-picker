@@ -7896,15 +7896,15 @@ class MaskEditor extends Modal {
   async save() {
     if (!this.states.some(s=>s.boxes.length) || this.saving) return;
     this.saving = true;
-    this.bar.style.display = "none";
-    const avancement = new Notice("Masquage en cours…",0);
+    this.occupes?.add(this.path);
+    const debut = Date.now(), avancement = new Notice("Masquage en arrière-plan…",0);
+    this.close(); // la suite se fait en arrière-plan
     try {
       const ocr = new LocalOcr(), layers = [];
       let data, failed = false;
       try {
         data = await flattenedPdf(this.states.length,async i=>{
-          this.status.textContent = "Masquage et OCR · Page "+(i+1)+" / "+this.states.length;
-          avancement.setMessage("Masquage en cours… page "+(i+1)+" / "+this.states.length);
+          avancement.setMessage("Masquage en arrière-plan · "+this.file.name+" · page "+(i+1)+" / "+this.states.length);
           const rendered = await this.render(i);
           if(!failed) {
             try {
@@ -7930,17 +7930,15 @@ class MaskEditor extends Modal {
       if(this.file.path!==this.path || !same(current,this.original)) throw Error("Fichier modifié entre-temps. Rouvrez-le.");
       await vault.modifyBinary(this.file,data);
       if(!same(new Uint8Array(await vault.readBinary(this.file)),new Uint8Array(data))) throw Error("Écriture à vérifier sur disque");
-      new Notice(failed ? "PDF masqué enregistré sans texte OCR exploitable" : "PDF masqué enregistré avec OCR");
-      this.saving = false;
-      if (this.closed) this.task?.destroy();
-      else this.close();
+      new Notice((failed ? "PDF masqué, sans texte OCR exploitable" : "PDF masqué")+" · "+this.file.name+" · "+Math.round((Date.now()-debut)/1000)+" s",8000);
     } catch(e) {
+      new Notice("PDF non masqué, fichier inchangé · "+this.file.name+" : "+e.message,0);
+    } finally {
       this.saving = false;
-      this.bar.style.display = "";
-      new Notice("PDF non masqué : "+e.message,8000);
-      if (this.closed) this.task?.destroy();
-      else this.error(e);
-    } finally { avancement.hide(); }
+      this.occupes?.delete(this.path);
+      avancement.hide();
+      this.task?.destroy();
+    }
   }
 }
 
@@ -8682,7 +8680,12 @@ class PdfMdPlugin extends Plugin {
   }
   mask(file,leaf) {
     if (!(file instanceof TFile) || file.extension.toLowerCase() !== "pdf") return;
+    if (this.convertingPaths.has(file.path)) {
+      new Notice("Traitement déjà en cours pour "+file.name);
+      return;
+    }
     const editor = new MaskEditor(this.app);
+    editor.occupes = this.convertingPaths;
     editor.file = file;
     editor.index = this.pageIndex(leaf);
     editor.open();
