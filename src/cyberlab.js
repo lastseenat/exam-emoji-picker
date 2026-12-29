@@ -41,7 +41,6 @@ const LIBELLES_EXCLUS = [
   /^val\.?\s*ref\b/,
   /^recommandations?\b/,
   /^commentaire (calcemie corrigee|antibiogramme)\b/,
-  /^cofacteurs? du tp\b/,
   /^osmolarite calculee$/,
   /^analyse image\b/,
   /^graphe\b/,
@@ -71,6 +70,11 @@ const LIBELLES_EXCLUS = [
   /^telephone$/,
   /^date de naissance$/,
 ];
+
+// Renseignements qui accompagnent un dosage d'anticoagulant (discipline Coagulation seulement)
+const RENS_ANTICOAGULANT_RE = /^(traitement\s*:?|type d['’]hbpm|posologie|heure administration traitement)$/;
+// Conclusion écrite sous le tableau plutôt que dans une case
+const CONCLUSION_RE = /^cofacteurs? du tp\b/;
 
 const STATUTS_AUTORISES = new Map([
   ["partiel", "partiel"],
@@ -117,12 +121,13 @@ const ALIAS_LIBELLES = new Map([
   ["sodium", "Na"],
   ["potassium", "K"],
   ["chlore", "Chlore"],
-  ["co2 total", "CO2 total"],
+  ["co2 total", "CO2"],
   ["bicarbonates", "Bicarbonates"],
   ["reserve alcaline", "Bicarbonates"],
-  ["trou anionique", "Trou anionique"],
+  ["trou anionique", "TA"],
   ["calcium", "Calcium"],
-  ["calcium ionise", "Calcium ionisé"],
+  ["calcium ionise", "Ca ionisé"],
+  ["calcium ionise sg", "Ca ionisé"],
   ["phosphore", "Phosphore"],
   ["phosphatemie", "Phosphore"],
   ["phosphoremie", "Phosphore"],
@@ -170,7 +175,11 @@ const ALIAS_LIBELLES = new Map([
   ["transferrine", "Transferrine"],
   ["coefficient de saturation de la transferrine", "CST"],
   ["coefficient de saturation", "CST"],
+  ["coef. sat. transferrine", "CST"],
   ["cst", "CST"],
+  ["rapport alb/ prot", "Alb/Prot"],
+  ["rapport alb/prot", "Alb/Prot"],
+  ["pth intacte", "PTH"],
   ["haptoglobine", "Haptoglobine"],
   ["acide urique", "Acide urique"],
   ["uricemie", "Acide urique"],
@@ -179,6 +188,7 @@ const ALIAS_LIBELLES = new Map([
   ["folates", "B9"],
   ["vitamine b9", "B9"],
   ["25-oh vitamine d", "Vitamine D"],
+  ["25 oh vitamine d", "Vitamine D"],
   ["vitamine d", "Vitamine D"],
   ["tsh", "TSH"],
   ["tsh ultra-sensible", "TSH"],
@@ -246,6 +256,9 @@ function harmoniserLibelle(label, unit) {
   // « Facteur V (accélérine) » : sans la parenthèse
   if (/^facteur [ivx]+$/.test(base)) return "Facteur " + base.slice(8).toUpperCase();
 
+  // « Activité anti-Xa Héparine (HNF / HBPM) », « … Apixaban » : l'unité les distingue (UI/mL ou ng/mL)
+  if (/^activite anti-?xa\b/.test(n)) return "Activité anti-Xa";
+
   if (FORMULE_COURT.has(base)) {
     const court = FORMULE_COURT.get(base);
     if (u === "%" || par === "%") return `${court} (%)`;
@@ -264,9 +277,14 @@ function harmoniserLibelle(label, unit) {
 // DFG : « mL/min/1.73m² » devient « mL/min »
 const harmoniserUnite = (unit) => unit.replace(/\s*\/\s*1[.,]73\s*m\s*(?:²|2)/i, "");
 
-// B12 et B9 sont rendues dans deux unités : la ligne « soit » (pg/mL, ng/mL) double la première (pmol/L, nmol/L),
-// celle des fiches et des normes
-const DOUBLE_UNITE_RE = /^(vitamine b12|b12|vitamine b9|b9|folates( seriques)?)$/;
+// Examens rendus dans deux unités : la ligne « soit » double la première, celle des fiches et des normes
+// (B12 pmol/L, B9 nmol/L, PTH ng/L, vitamine D µg/L)
+const DOUBLES_UNITES = [
+  [/^(vitamine b12|b12|vitamine b9|b9|folates( seriques)?)$/, /^[pn]g\/ml$/],
+  [/^pth( intacte)?$/, /^pmol\/l$/],
+  [/^(25[ -]oh )?vitamine d$/, /^nmol\/l$/],
+];
+const estDoubleUnite = (nom, unit) => DOUBLES_UNITES.some(([n, u]) => n.test(norm(nom)) && u.test(norm(unit)));
 
 function norm(s) {
   return String(s || "")
@@ -592,6 +610,7 @@ function parseCyberLabHtml(raw, opts = {}) {
   let currentSection = "";
   let lastKeptLabel = "";
   const observations = [];
+  const conclusions = [];
 
   for (const entry of rawEntries) {
     if (entry.kind === "discipline") {
@@ -616,7 +635,19 @@ function parseCyberLabHtml(raw, opts = {}) {
     }
 
     const unit = harmoniserUnite(extractUnit(entry.unitTd));
-    if (norm(label) === "soit" && DOUBLE_UNITE_RE.test(norm(lastKeptLabel)) && /^[pn]g\/ml$/.test(norm(unit))) continue;
+    if (norm(label) === "soit" && estDoubleUnite(lastKeptLabel, unit)) continue;
+    if (norm(currentDiscipline).includes("coagul") && RENS_ANTICOAGULANT_RE.test(norm(label))) {
+      lastKeptLabel = "";
+      continue;
+    }
+    if (CONCLUSION_RE.test(norm(label))) {
+      lastKeptLabel = "";
+      orders.forEach((o, idx) => {
+        const texte = cleanInline(extractResultCell(entry.resultTds[idx]));
+        if (texte) conclusions.push({ order: o, texte });
+      });
+      continue;
+    }
     if (norm(label) === "soit" && lastKeptLabel) {
       label = unit ? `${lastKeptLabel} (${unit})` : `${lastKeptLabel} (conv.)`;
     }
@@ -676,7 +707,8 @@ function parseCyberLabHtml(raw, opts = {}) {
     values: keptColIdxs.map((idx) => o.values[idx]),
   }));
 
-  return { orders: keptOrders, observations: keptObs, mode: layout.mode };
+  conclusions.reverse().sort((a, b) => orderKey(a.order).localeCompare(orderKey(b.order)));
+  return { orders: keptOrders, observations: keptObs, conclusions, mode: layout.mode };
 }
 
 function orderKey(o) {
@@ -729,8 +761,13 @@ function formatMarkdown(data, anneeCourante) {
     lines.push(`| ${row.map(mdCell).join(" | ")} |`);
   }
 
+  lines.push(...lignesConclusions((data.conclusions || []).map((c) => [formaterDateEntete(c.order.date, anneeCourante), c.texte])));
   return lines.join("\n") + "\n";
 }
+
+// Sous le tableau : une puce par date, [date, texte] du plus ancien au plus récent
+const lignesConclusions = (items) =>
+  items.length ? ["", "**Cofacteurs du TP**", "", ...items.map(([date, texte]) => `- **${date}** : ${texte.replace(/\s*\*$/, "")}`)] : [];
 
 function companionFilesDir(file) {
   if (!file || !/^(html|htm)$/i.test(file.extension)) return "";
@@ -920,6 +957,13 @@ CyberLabPlugin._test = {
   companionFilesDir,
   emojiPour,
   harmoniserLibelle,
+  harmoniserUnite,
+  estLibelleExclu,
+  estDoubleUnite,
+  RENS_ANTICOAGULANT_RE,
+  CONCLUSION_RE,
+  lignesConclusions,
+  norm,
   arrondirSiDeuxChiffres,
   arrondirUnDecimal,
   formaterDateEntete,

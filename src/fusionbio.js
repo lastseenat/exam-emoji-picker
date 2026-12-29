@@ -26,6 +26,11 @@ const ALIAS_CLE = new Map([
   ["mg", "magnesium"],
   ["magnesium", "magnesium"],
   ["magnesiumplasmatique", "magnesium"],
+  ["co2", "co2total"],
+  ["ta", "trouanionique"],
+  ["caionise", "calciumionise"],
+  ["pthintacte", "pth"],
+  ["25ohvitamined", "vitamined"],
   ["indicededistribdesgr", "idgr"],
   ["myelemieneutrophile", "myelemie"],
   ["hb", "hb"],
@@ -133,8 +138,21 @@ function isColUnite(s) {
   return cleAlpha(s) === "unite";
 }
 
-function cleExamen(rawName) {
+// Anti-Xa : héparine (UI/mL) et anticoagulants directs (ng/mL) ne partagent jamais une ligne. L'unité vient de la colonne
+// Unité, sinon du nom (« Activité anti-Xa apixaban »)
+function cleAntiXa(nom, unit) {
+  const n = normBasic(nom);
+  if (!/^(activite )?anti-?xa\b/.test(n)) return "";
+  const u = normBasic(unit).replace(/\s/g, "");
+  if (u === "ng/ml" || /apixaban|rivaroxaban|ng\/ml/.test(n)) return "antixa::ng/ml";
+  if (u === "ui/ml" || /heparine|hbpm|hnf|ui\/ml/.test(n)) return "antixa::ui/ml";
+  return "antixa";
+}
+
+function cleExamen(rawName, unit = "") {
   const withoutEmoji = cleanText(rawName).replace(/\p{Extended_Pictographic}\uFE0F?/gu, "").trim();
+  const xa = cleAntiXa(withoutEmoji, unit);
+  if (xa) return xa;
   const mPar = withoutEmoji.match(/^(.*?)\s*\(([^)]*)\)\s*$/);
   const baseRaw = mPar ? mPar[1].trim() : withoutEmoji;
   const parRaw = mPar ? mPar[2].trim() : "";
@@ -239,8 +257,8 @@ function parseExamTables(mdText, fallbackYear = new Date().getFullYear()) {
       if (cat) currentCat = cat;
 
       const nameOnly = cleanExam.replace(EMOJI_START, "").trim();
-      const key = nameOnly ? cleExamen(nameOnly) : "";
       const unit = unitIdx >= 0 ? cleanText(cells[unitIdx]) : "";
+      const key = nameOnly ? cleExamen(nameOnly, unit) : "";
 
       rows.push({
         line: lines[r],
@@ -473,6 +491,8 @@ function computeMerge(targetMd, targetTableIdx, sourceMd, sourceTableIdx = 0, fa
     // Nouvelle ligne d'examen : insérer à la fin de sa catégorie (même émoji)
     const cells = new Array(headers.length).fill("");
     const emoji = sRow.cat || "";
+    // Sans colonne Unité dans la fiche, l'anti-Xa garde son unité dans son nom
+    const nom = tgt.unitIdx < 0 && sRow.unit && /^antixa::/.test(sRow.key) && !sRow.name.includes("(") ? `${sRow.name} (${sRow.unit})` : sRow.name;
     let lastSameCat = -1;
     for (let idx = 0; idx < rows.length; idx++) {
       if (emoji && stripEmojiVar(rows[idx].cat) === stripEmojiVar(emoji)) lastSameCat = idx;
@@ -482,9 +502,9 @@ function computeMerge(targetMd, targetTableIdx, sourceMd, sourceTableIdx = 0, fa
         lastSameCat >= 0
           ? "^"
           : `<button class="exam-emoji-inline-picker" data-exam-emoji-picker>${emoji}</button>`;
-      cells[tgt.examIdx] = sRow.name;
+      cells[tgt.examIdx] = nom;
     } else {
-      cells[tgt.examIdx] = emoji ? `${emoji} ${sRow.name}` : sRow.name;
+      cells[tgt.examIdx] = emoji ? `${emoji} ${nom}` : nom;
     }
     if (tgt.unitIdx >= 0) cells[tgt.unitIdx] = sRow.unit || "";
 
@@ -501,7 +521,7 @@ function computeMerge(targetMd, targetTableIdx, sourceMd, sourceTableIdx = 0, fa
       cells,
       cat: emoji,
       ownBtn: tgt.examIdx > 0 && lastSameCat < 0,
-      name: sRow.name,
+      name: nom,
       key: sRow.key,
       unit: sRow.unit || "",
     };
@@ -512,7 +532,7 @@ function computeMerge(targetMd, targetTableIdx, sourceMd, sourceTableIdx = 0, fa
       if (idx >= insertRowAt) rowIdxByKey.set(k, idx + 1);
     }
     rowIdxByKey.set(newRow.key, insertRowAt);
-    stats.addedRows.push(emoji ? `${emoji} ${sRow.name}` : sRow.name);
+    stats.addedRows.push(emoji ? `${emoji} ${nom}` : nom);
   }
 
   // Reconstruire uniquement le bloc du tableau cible

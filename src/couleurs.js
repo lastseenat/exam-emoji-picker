@@ -114,7 +114,7 @@ function lireNormes(md) {
     for (const nom of (c[iA] || "").split("/")) if (cle(nom)) normes.set(cle(nom), n);
   }
   // Libellés raccourcis à l'import : mêmes bornes que l'ancien nom de la note des normes
-  for (const [court, long] of [["idgr", "indicededistribdesgr"], ["myelemie", "myelemieneutrophile"]])
+  for (const [court, long] of [["idgr", "indicededistribdesgr"], ["myelemie", "myelemieneutrophile"], ["co2", "co2total"], ["ta", "trouanionique"], ["caionise", "calciumionise"]])
     if (!normes.has(court) && normes.has(long)) normes.set(court, normes.get(long));
   return normes;
 }
