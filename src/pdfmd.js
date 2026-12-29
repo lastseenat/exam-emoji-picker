@@ -1086,46 +1086,79 @@ class MaskEditor extends Modal {
 // Nettoyage propre aux FHR, après mise en forme des rubriques.
 // Formulaire des urgences : les valeurs sont coupées verticalement dans les cellules.
 function constantesUrgences(pages) {
-  const labels = ["Date/H","F","T°","F","Satura","Dé","Avec","PA","PA","glycé","doul","doul","Glas","Po","taille","Stat","NIH"];
-  const noms = ["","FC","T°","FR","Sat","Débit O²","","PA","PAM","Glycémie","EVS","EN","Glasgow","VVP","Taille","Statut COVID","NIHSS"];
+  const canonNoms = {
+    "date/heure": "Date et heure",
+    "date/h": "Date et heure",
+    "fc": "FC",
+    "t°": "T°",
+    "fr": "FR",
+    "saturation": "Sat",
+    "débito²": "Débit O²",
+    "debito²": "Débit O²",
+    "avecousanso²": "O₂",
+    "pa": "PA",
+    "pam": "PAM",
+    "glycémie": "Glycémie",
+    "glycemie": "Glycémie",
+    "douleurevs": "EVS",
+    "douleuren": "EN",
+    "glasgow": "Glasgow",
+    "posevvp": "VVP",
+    "tailledéclarée": "Taille",
+    "tailledeclaree": "Taille",
+    "cétonémie": "Cétonémie",
+    "cetonemie": "Cétonémie",
+    "statutcovid": "Statut COVID",
+    "nihss": "NIHSS",
+  };
   for (const page of pages) {
     const cells = page.items.filter(t=>t.str?.trim()).map(t=>({x:t.transform[4],y:t.transform[5],s:t.str.trim()}));
-    const header = cells.find(t=>/^Date\b/i.test(t.s) && cells.some(u=>Math.abs(u.y-t.y)<3 && /Satura/i.test(u.s)));
+    const header = cells.find(t=>/^Date\b/i.test(t.s) && cells.some(u=>Math.abs(u.y-t.y)<3 && /Satur/i.test(u.s)));
     if (!header) continue;
     const compact = s=>s.normalize("NFC").replace(/\s/g,"").toLowerCase();
     const top = cells.filter(t=>Math.abs(t.y-header.y)<3).sort((a,b)=>a.x-b.x);
-    if(compact(top.map(t=>t.s).join(""))!==compact(labels.join(""))) continue;
-    // Positions relatives du formulaire. PDF.js peut fractionner les titres ou les valeurs.
-    const offsets=[0,46,67,90,108,150,176,211,242,267,303,337,370,406,430,466,496];
-    const scale=(top.at(-1).x-header.x)/offsets.at(-1);
-    if(Math.abs(scale-1)>0.05) continue;
-    const cols=offsets.map((dx,i)=>top.length===labels.length ? top[i].x : header.x+dx*scale);
-    const end = cells.filter(t=>t.y<header.y && /^(?:Poids\b|Observations\s*:)/i.test(t.s)).sort((a,b)=>b.y-a.y)[0];
+    const cols = [];
+    for (const t of top) {
+      if (!cols.length || t.x - cols.at(-1) >= 10) cols.push(t.x);
+    }
+    if (cols.length < 6) continue;
+    const end = cells.filter(t=>t.y<header.y && /^(?:Poids\b|Observations\s*:|\[Par\s)/i.test(t.s)).sort((a,b)=>b.y-a.y)[0];
     if (!end) continue;
     const rows = cells.filter(t=>t.y<header.y && t.y>end.y && Math.abs(t.x-header.x)<5 && /^\d\d\//.test(compact(t.s))).sort((a,b)=>b.y-a.y);
     if (!rows.length) continue;
+    const rawHeaders = cols.map(()=>"");
+    for (const c of cells.filter(t=>t.y<=header.y+3 && t.y>rows[0].y+3).sort((a,b)=>Math.abs(a.y-b.y)<3?a.x-b.x:b.y-a.y)) {
+      const k = cols.findLastIndex(x=>c.x>=x-5);
+      if (k>=0 && c.x<=cols.at(-1)+40) rawHeaders[k]+=c.s.replace(/\s+/g,"");
+    }
+    const noms = rawHeaders.map((h,i)=>{
+      const cle = compact(h);
+      if (Object.hasOwn(canonNoms, cle)) return canonNoms[cle];
+      return h ? h[0].toUpperCase()+h.slice(1) : (i===0 ? "Date et heure" : "");
+    });
+    const idxSat = noms.indexOf("Sat");
+    const idxO2 = noms.indexOf("O₂");
+    const idxPa = noms.indexOf("PA");
     const output = [];
     for (const [i,row] of rows.entries()) {
-      const values = labels.map(()=>"");
+      const values = cols.map(()=>"");
       const bottom = rows[i+1]?.y ?? end.y;
       for(const c of cells.filter(t=>t.y<=row.y+3 && t.y>bottom+3).sort((a,b)=>Math.abs(a.y-b.y)<3?a.x-b.x:b.y-a.y)){
         const k = cols.findLastIndex(x=>c.x>=x-5);
-        if(k<0 || c.x>cols.at(-1)+32) return null;
+        if(k<0 || c.x>cols.at(-1)+40) return null;
         values[k]+=c.s.replace(/\s+/g,"");
       }
       const date=values[0].match(/^(\d\d\/\d\d\/(?:\d{4}|\d{2}))(\d\dh\d\d)$/);
       if(!date) return null;
-      values[6]=values[6].replace(/^enairambiant$/i,"en air ambiant");
-      values[7]=values[7].replace(/^([GD])(?=\d)/,"$1 ");
-      if(values[4] && values[6]==="en air ambiant") {
-        values[4]+=" "+values[6];
-        values[6]="";
+      if(idxO2>=0) values[idxO2]=values[idxO2].replace(/^enairambiant$/i,"en air ambiant");
+      if(idxPa>=0) values[idxPa]=values[idxPa].replace(/([GD])(?=\d)/g," $1 ").trim().replace(/\s+/g," ");
+      if(idxSat>=0 && idxO2>=0 && values[idxSat] && values[idxO2]==="en air ambiant") {
+        values[idxSat]+=" "+values[idxO2];
+        values[idxO2]="";
       }
       values[0]=date[1]+" "+date[2];
       output.push(values);
     }
-    noms[0]="Date et heure";
-    noms[6]="O₂";
     const used=noms.map((_,k)=>k).filter(k=>output.some(r=>r[k]));
     const line=r=>"| "+used.map(k=>r[k].replaceAll("|","\\|")).join(" | ")+" |";
     return [line(noms),line(noms.map(()=>"---")),...output.map(line)].join("\n");
@@ -1134,26 +1167,32 @@ function constantesUrgences(pages) {
 }
 
 function nettoyerUrgences(text,pages) {
-  const motif = text.search(/^(?:#+\s*)?(?:\*\*)?Motif\s*:/im);
+  const motif = text.search(/^(?:#+\s*)?(?:\*{1,3})?Motif\s*:/im);
   const header = text.slice(0,motif);
-  if(motif<0 || !/compte[- ]rendu urgences|d['’]Accueil des\s*(?:#+\s*)?Urgences/i.test(header)
+  if(motif<0 || !/(?:compte[- ]rendu urgences|d['’]Accueil des\s*(?:#+\s*)?Urgences|Service\s+d['’]Accueil\b[\s\S]{0,160}\bdes\s+(?:#+\s*)?Urgences)/i.test(header)
       || !/Date d['’]entrée\s*:/i.test(header)) return text;
-  const entree = header.match(/Date d['’]entrée\s*:\s*\d{1,2}\/\d{1,2}\/\d{2,4}(?: à \d{1,2}h\d{2})?/i);
-  const adresse = header.match(/^Adressé par\s*:\s*([^\n]*?)(?:\s*courrier médical\s*:.*)?$/im);
-  if(/^(?:#+\s*)?(?:Observation|Antécédents|Traitement|Allergies|Histoire|Examen clinique|Surveillances)\b/im.test(header)) return text;
-  const debut = [entree?.[0],adresse?.[1]?.trim() && "Adressé par : "+adresse[1].trim()].filter(Boolean);
+  const entree = header.match(/Date d['’]entrée\s*:?\*{0,3}\s*(\d{1,2}\/\d{1,2}\/\d{2,4}(?: à \d{1,2}h\d{2})?)/i);
+  const adresse = header.match(/^(?:\*{1,3})?Adressé par\s*:?\*{0,3}\s*([^\n]*?)(?:\s*(?:\*{1,3})?courrier médical\s*:.*)?$/im);
+  const mt = header.match(/^(?:\*{1,3})?Médecin traitant\s*:?\*{0,3}\s*([^\n]+)$/im);
+  if(/^(?:#+\s*)?(?:\*{1,3})?(?:Observation|Antécédents|Traitement|Allergies|Histoire|Examen clinique|Surveillances)\b/im.test(header)) return text;
+  const debut = [
+    entree?.[1] && "Date d’entrée : "+entree[1],
+    adresse?.[1]?.trim() && "Adressé par : "+adresse[1].trim(),
+    mt?.[1]?.trim() && "Médecin traitant : "+mt[1].trim(),
+  ].filter(Boolean);
   let body = text.slice(motif)
+    .replace(/\s+(?=(?:\*{1,3})?Antécédents\/Allergies déclarés à l['’]accueil)/i,"\n\n")
     .replace(/^### Antécédents\n+\/Allergies déclarés à l['’]accueil par le patient\s*:\s*Aucun\/ Aucune[ \t]*$/gim,"")
     .replace(/^### Antécédents\n+validés par le médecin\s*:\s*(?=Surveillances et constantes)/gim,"")
     .replace(/^(?:#+\s*)?(?:Observations?(?: médicales| paramédicales| de sortie)?|Administrations\/Réalisation d['’]actes ou d['’]imageries)\s*:[ \t]*$/gim,"")
     .replace(/ *\(faire bon papier\)/gi,"")
-    .replace(/^[A-Z]\d\d(?:\.[\dA-Z.+-]+)? +[-–] +[^\n]+$/gm,"")
+    .replace(/^(?:#+\s*)?[A-Z]\d\d(?:\.[\dA-Z.+-]+)? +[-–] +[^\n]+$/gm,"")
     .replace(/^Ordonnance de sortie\s*:\s*(?=Orientation\s*:|$)/gim,"")
     .replace(/^Orientation\s*: *Hospitalisation sur site \(hospitalisé[e]? en [^\n]*sous responsabilité [^\n]*\)[ \t]*$/gim,"")
     .replace(/^\d\d\/\d\d\/\d{4} à \d\dh\d\d par (?:Interne|Docteur) [^\n]+$/gm,"")
     .replace(/^Médecin sénior\s*: *Docteur [^\n]+$/gim,"");
   const mesures = constantesUrgences(pages);
-  if(mesures) body=body.replace(/^Surveillances et constantes relevées aux urgences\s*:\s*(?:\|[ \t]*)?Date\s*\/\s*H[^\n]*\n[\s\S]*?(?=^(?:\*\*)?Poids(?:\*\*)?\s*:)/im,
+  if(mesures) body=body.replace(/^(?:#+\s*)?(?:\*{1,3})?Surveillances et constantes relevées aux urgences\s*:?\*{0,3}\s*\n*(?:(?:#+\s*)?(?:\|[ \t]*)?Date\s*\/\s*H?)[^\n]*\n[\s\S]*?(?=^(?:\*\*)?Poids(?:\*\*)?\s*:|^(?:#+\s*)?Observations\s*:|\[Par\s)/im,
     "Surveillances et constantes :\n\n"+mesures+"\n\n");
   return (debut.join("\n")+"\n\n"+body).replace(/\n{3,}/g,"\n\n").trim();
 }
