@@ -1109,6 +1109,7 @@ class MaskEditor extends Modal {
       this.occupes?.delete(this.path);
       avancement.hide();
       this.task?.destroy();
+      this.fini?.();
     }
   }
 }
@@ -1857,21 +1858,40 @@ class PdfMdPlugin extends Plugin {
     }
     const editor = new MaskEditor(this.app);
     editor.occupes = this.convertingPaths;
+    editor.fini = () => this.rotationsEnAttente(file);
     editor.file = file;
     editor.index = this.pageIndex(leaf);
     editor.open();
   }
   async rotate(leaf,delta) {
     const file = leaf.view.file;
-    if (!file || this.convertingPaths.has(file.path)) return;
-    const path = file.path, index = this.pageIndex(leaf), vault = this.app.vault;
+    if (!file) return;
+    const index = this.pageIndex(leaf);
+    // Fichier en cours de traitement : la rotation attend son tour
+    if (this.convertingPaths.has(file.path)) {
+      const attente = this.rotations.get(file) || new Map();
+      attente.set(index,(attente.get(index)||0)+delta);
+      this.rotations.set(file,attente);
+      new Notice("Rotation notée · Page "+(index+1)+", appliquée dès la fin du traitement");
+      return;
+    }
+    await this.tourner(file,index,delta);
+  }
+  async rotationsEnAttente(file) {
+    const attente = this.rotations.get(file);
+    this.rotations.delete(file);
+    for (const [index,delta] of attente || [])
+      if (delta%360 && this.app.vault.getAbstractFileByPath(file.path)===file) await this.tourner(file,index,delta);
+  }
+  async tourner(file,index,delta) {
+    const path = file.path, vault = this.app.vault;
     this.convertingPaths.add(path);
     try {
       const {PDFDocument,degrees} = getRotationLibrary();
       const original = new Uint8Array(await vault.readBinary(file));
       const pdf = await PDFDocument.load(original,{updateMetadata:false});
       const page = pdf.getPage(index);
-      const angle = (page.getRotation().angle+delta+360)%360;
+      const angle = (((page.getRotation().angle+delta)%360)+360)%360;
       page.setRotation(degrees(angle));
       const bytes = await pdf.save({updateFieldAppearances:false});
       const check = await PDFDocument.load(bytes,{updateMetadata:false});
@@ -1884,9 +1904,11 @@ class PdfMdPlugin extends Plugin {
       new Notice("Rotation enregistrée · Page "+(index+1));
     } catch(e) { new Notice("Rotation — "+e.message); }
     finally { this.convertingPaths.delete(path); }
+    await this.rotationsEnAttente(file);
   }
   onload() {
     this.convertingPaths = new Set();
+    this.rotations = new Map(); // fichier → rotations en attente par page
 
     this.addCommand({
       id: "convertir-pdf-en-md",
@@ -2167,6 +2189,7 @@ class PdfMdPlugin extends Plugin {
         }
       }
       this.convertingPaths.delete(pdfFile.path);
+      this.rotationsEnAttente(pdfFile);
     }
   }
 
