@@ -837,7 +837,7 @@ class LocalOcr {
     this.worker?.terminate();
     if(this.url) URL.revokeObjectURL(this.url);
   }
-  async words(canvas,width,height,boxes=[]) {
+  async words(canvas,width,height) {
     if(!this.worker) await this.start();
     const ratio = 2100/Math.max(canvas.width,canvas.height);
     if(ratio<1) {
@@ -858,36 +858,12 @@ class LocalOcr {
       if(col[0]!=="5" || !col[11]?.trim()) continue;
       const [x,y,w,h] = col.slice(6,10).map(Number);
       if(!(w>0 && h>0)) continue;
-      if(boxes.some(([l,t,r,b])=>x<r*canvas.width && x+w>l*canvas.width && y<b*canvas.height && y+h>t*canvas.height)) continue;
       const size = h*height/canvas.height;
       words.push({str:col[11].trim(),ligne:col.slice(2,5).join("-"),width:w*width/canvas.width,height:size,
         transform:[size,0,0,size,x*width/canvas.width,height-(y+h)*height/canvas.height]});
     }
     return words;
   }
-}
-
-async function searchablePdf(data,layers) {
-  const lib = getRotationLibrary();
-  const pdf = await lib.PDFDocument.load(data,{updateMetadata:false});
-  const font = await pdf.embedFont(lib.StandardFonts.Helvetica);
-  const supported = new Set(font.getCharacterSet());
-  for(const [i,words] of layers.entries()) {
-    if(!words.length) continue;
-    const page = pdf.getPage(i);
-    const key = page.node.newFontDictionary("OCR",font.ref);
-    const ops = [lib.pushGraphicsState(),lib.beginText(),lib.setTextRenderingMode(3)];
-    for(const word of words) {
-      const str = Array.from(word.str.normalize("NFC")).filter(c=>supported.has(c.codePointAt(0))).join("");
-      if(!str) continue;
-      const size = word.height;
-      const sx = word.width/font.widthOfTextAtSize(str,size);
-      if(!Number.isFinite(sx)) continue;
-      ops.push(lib.setFontAndSize(key,size),lib.setTextMatrix(sx,0,0,1,word.transform[4],word.transform[5]),lib.showText(font.encodeText(str)));
-    }
-    page.pushOperators(...ops,lib.endText(),lib.popGraphicsState());
-  }
-  return (await pdf.save()).slice().buffer;
 }
 
 async function readPdfPages(pdfDoc) {
@@ -1071,24 +1047,11 @@ class MaskEditor extends Modal {
     const debut = Date.now(), avancement = new Notice("Masquage en arrière-plan…",0);
     this.close(); // la suite se fait en arrière-plan
     try {
-      const ocr = new LocalOcr(), layers = [];
-      let data, failed = false;
-      try {
-        data = await flattenedPdf(this.states.length,async i=>{
-          avancement.setMessage("Masquage en arrière-plan · "+this.file.name+" · page "+(i+1)+" / "+this.states.length);
-          const rendered = await this.render(i);
-          if(!failed) {
-            try {
-              layers.push(await ocr.words(rendered.canvas,rendered.width,rendered.height,this.states[i].boxes));
-            } catch { failed = true; }
-          }
-          return rendered;
-        });
-        if(!failed && layers.some(words=>words.length)) {
-          try { data = await searchablePdf(data,layers); }
-          catch { failed = true; }
-        } else failed = true;
-      } finally { ocr.stop(); }
+      // Pas d'OCR ici : trop long, la FHR relit elle-même les pages sans texte
+      const data = await flattenedPdf(this.states.length,i=>{
+        avancement.setMessage("Masquage en arrière-plan · "+this.file.name+" · page "+(i+1)+" / "+this.states.length);
+        return this.render(i);
+      });
       const check = this.lib.getDocument({data:new Uint8Array(data.slice(0)),stopAtErrors:true});
       try {
         const doc = await check.promise;
@@ -1101,7 +1064,7 @@ class MaskEditor extends Modal {
       if(this.file.path!==this.path || !same(current,this.original)) throw Error("Fichier modifié entre-temps. Rouvrez-le.");
       await vault.modifyBinary(this.file,data);
       if(!same(new Uint8Array(await vault.readBinary(this.file)),new Uint8Array(data))) throw Error("Écriture à vérifier sur disque");
-      new Notice((failed ? "PDF masqué, sans texte OCR exploitable" : "PDF masqué")+" · "+this.file.name+" · "+Math.round((Date.now()-debut)/1000)+" s",8000);
+      new Notice("PDF masqué"+" · "+this.file.name+" · "+Math.round((Date.now()-debut)/1000)+" s",8000);
     } catch(e) {
       new Notice("PDF non masqué, fichier inchangé · "+this.file.name+" : "+e.message,0);
     } finally {
