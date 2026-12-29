@@ -18,6 +18,7 @@ const EXAM_EMOJIS = [
   ["🫀", "Cardiologie"],
   ["🩸", "Hématologie"],
   ["🧂", "Ionogramme"],
+  ["🔴", "Coagulation"],
 ];
 
 // Examens proposés par le bouton +, selon l'émoji de la ligne (modifiables dans les réglages du plugin).
@@ -25,7 +26,7 @@ const EXAM_EMOJIS = [
 const DEFAULT_EXAMS = {
   Biochimie: [
     "CRP", "PCT", "Albumine", "Protéines", "BNP (ng/L)", "NT-proBNP", "Troponine", "Ferritine", "Fer (mg/L)", "CST (%)",
-    "Transferrine", "B12 (pmol/L)", "B9 (ng/ml)", "TSH", "ASAT", "ALAT", "GGT", "PAL", "Bilirubine", "Lipase", "LDH", "CPK",
+    "Transferrine", "B12 (pmol/L)", "B9 (nmol/L)", "TSH", "ASAT", "ALAT", "GGT", "PAL", "Bilirubine", "Lipase", "LDH", "CPK",
     "Haptoglobine", "Glycémie", "HbA1c", "Calcium", "Phosphore", "Urée", "Acide urique", "Vitamine D", "EPS", "PSA", "EAL (anomalie lipidique)",
     "Cholestérol total", "HDL", "LDL", "Cholestérol non-HDL", "Triglycérides",
     "IgG (g/L)", "IgA", "IgM", "CLL K (mg/L)", "CLL L (mg/L)",
@@ -33,8 +34,9 @@ const DEFAULT_EXAMS = {
   Ionogramme: ["Na", "K", "Créatinine", "DFG", "Urée", "Mg", "Calcium", "Phosphore", "Chlore", "Bicarbonates"],
   Hématologie: [
     "Hb", "GB", "PNN", "Lymphocytes", "Monocytes", "Éosinophiles", "Plaquettes", "VGM", "Réticulocytes",
-    "TP", "TCA", "Fibrinogène", "D-dimères", "Frottis",
+    "IDGR", "Myélémie", "Frottis",
   ],
+  Coagulation: ["TP", "INR", "TCA", "Fibrinogène", "D-dimères", "Facteur II", "Facteur V", "Facteur VII", "Facteur X", "Anti-Xa"],
   Microbiologie: ["Hémocultures", "ECBU", "PCR Grippe/Covid/VRS", "Antigénuries", "Coproculture", "Sérologies"],
   Prélèvement: ["BU", "ECBU", "Protéinurie", "Créatininurie", "Prot/créat", "Ponction lombaire", "Ponction pleurale"],
   Imagerie: ["Scanner thoracique", "Scanner abdomino-pelvien", "Angioscanner", "Scanner cérébral", "TEP-scanner"],
@@ -80,7 +82,7 @@ class ExamEmojiModal extends Modal {
         attr: {
           type: "button",
           "aria-label": label,
-          title: `${(index + 1) % 10} — ${label}`,
+          title: index < 10 ? `${(index + 1) % 10} — ${label}` : label,
         },
       });
       button.createSpan({ cls: "exam-emoji-symbol", text: emoji });

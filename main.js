@@ -1602,6 +1602,7 @@ const EXAM_EMOJIS = [
   ["🫀", "Cardiologie"],
   ["🩸", "Hématologie"],
   ["🧂", "Ionogramme"],
+  ["🔴", "Coagulation"],
 ];
 
 // Examens proposés par le bouton +, selon l'émoji de la ligne (modifiables dans les réglages du plugin).
@@ -1609,7 +1610,7 @@ const EXAM_EMOJIS = [
 const DEFAULT_EXAMS = {
   Biochimie: [
     "CRP", "PCT", "Albumine", "Protéines", "BNP (ng/L)", "NT-proBNP", "Troponine", "Ferritine", "Fer (mg/L)", "CST (%)",
-    "Transferrine", "B12 (pmol/L)", "B9 (ng/ml)", "TSH", "ASAT", "ALAT", "GGT", "PAL", "Bilirubine", "Lipase", "LDH", "CPK",
+    "Transferrine", "B12 (pmol/L)", "B9 (nmol/L)", "TSH", "ASAT", "ALAT", "GGT", "PAL", "Bilirubine", "Lipase", "LDH", "CPK",
     "Haptoglobine", "Glycémie", "HbA1c", "Calcium", "Phosphore", "Urée", "Acide urique", "Vitamine D", "EPS", "PSA", "EAL (anomalie lipidique)",
     "Cholestérol total", "HDL", "LDL", "Cholestérol non-HDL", "Triglycérides",
     "IgG (g/L)", "IgA", "IgM", "CLL K (mg/L)", "CLL L (mg/L)",
@@ -1617,8 +1618,9 @@ const DEFAULT_EXAMS = {
   Ionogramme: ["Na", "K", "Créatinine", "DFG", "Urée", "Mg", "Calcium", "Phosphore", "Chlore", "Bicarbonates"],
   Hématologie: [
     "Hb", "GB", "PNN", "Lymphocytes", "Monocytes", "Éosinophiles", "Plaquettes", "VGM", "Réticulocytes",
-    "TP", "TCA", "Fibrinogène", "D-dimères", "Frottis",
+    "IDGR", "Myélémie", "Frottis",
   ],
+  Coagulation: ["TP", "INR", "TCA", "Fibrinogène", "D-dimères", "Facteur II", "Facteur V", "Facteur VII", "Facteur X", "Anti-Xa"],
   Microbiologie: ["Hémocultures", "ECBU", "PCR Grippe/Covid/VRS", "Antigénuries", "Coproculture", "Sérologies"],
   Prélèvement: ["BU", "ECBU", "Protéinurie", "Créatininurie", "Prot/créat", "Ponction lombaire", "Ponction pleurale"],
   Imagerie: ["Scanner thoracique", "Scanner abdomino-pelvien", "Angioscanner", "Scanner cérébral", "TEP-scanner"],
@@ -1664,7 +1666,7 @@ class ExamEmojiModal extends Modal {
         attr: {
           type: "button",
           "aria-label": label,
-          title: `${(index + 1) % 10} — ${label}`,
+          title: index < 10 ? `${(index + 1) % 10} — ${label}` : label,
         },
       });
       button.createSpan({ cls: "exam-emoji-symbol", text: emoji });
@@ -3070,10 +3072,18 @@ function isExamTable(table) {
   return !!head && [...head.children].some((c) => textOf(c) === "Examen");
 }
 
+// Coagulation : ces examens ont leur bouton 🔴, même écrits avec 🩸 ou 🧪 dans la note
+const COAG_RE = /^(tp|inr|tca|quick|temps de quick|taux de prothrombine|(taux de )?fibrinogene|d-? ?dimeres?|f(ii|v|vii|viii|ix|x|xi|xii)|facteurs? (ii|v|vii|viii|ix|x|xi|xii)|antithrombine|(activite )?anti-?xa|anticoagulant circulant)(?![a-z0-9])/;
+const estCoag = (nom) =>
+  COAG_RE.test((nom || "").replace(/[\p{Extended_Pictographic}\uFE0F]/gu, "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim());
+
 // Catégorie de chaque ligne : premier émoji trouvé dans ses cases, sinon celle de la ligne précédente (cases fusionnées).
 function categorize(table) {
   const rows = corpsDe(table);
   let current = "";
+  const ex = [...enteteDe(table).children].findIndex((c) => textOf(c) === "Examen");
+  // Ancien format (colonne d'émojis fusionnée) : une ligne sortie de son bloc décalerait les autres
+  const simple = ex === 0 && ![...table.rows].some((tr) => [...tr.cells].some((c) => c.rowSpan > 1));
   return rows.map((tr) => {
     // Ligne avec son propre bouton émoji : elle prend la catégorie du bouton. Bouton vide sur une ligne entièrement vide :
     // nouveau bloc sans catégorie (ces lignes étaient rangées à tort dans la dernière catégorie, ☣️ par exemple) ;
@@ -3091,7 +3101,8 @@ function categorize(table) {
         break;
       }
     }
-    return { tr, cat: current };
+    const coag = simple && (current === "🩸" || current === "🧪") && tr.children[0] && estCoag(textOf(tr.children[0]));
+    return { tr, cat: coag ? "🔴" : current };
   });
 }
 
@@ -3322,7 +3333,7 @@ const UNITS = {
   asat: "UI/L", alat: "UI/L", ggt: "UI/L", pal: "UI/L", lipase: "UI/L", ldh: "UI/L", cpk: "UI/L",
   bilirubine: "µmol/L", "bilirubine totale": "µmol/L", "bilirubine libre": "µmol/L", "bilirubine conjuguée": "µmol/L",
   ferritine: "µg/L", fer: "µmol/L", transferrine: "g/L", cst: "%", haptoglobine: "g/L",
-  b9: "ng/mL", "folates": "ng/mL", b12: "pmol/L", "vitamine d": "µg/L", "25-oh vitamine d": "µg/L",
+  b9: "nmol/L", "folates": "nmol/L", b12: "pmol/L", "vitamine d": "µg/L", "25-oh vitamine d": "µg/L",
   "glycémie": "g/L", hba1c: "%", "acide urique": "µmol/L", "uricémie": "µmol/L", lactates: "mmol/L",
   tsh: "mUI/L", t4: "pmol/L", "t4l": "pmol/L", psa: "ng/mL", igg: "g/L", iga: "g/L", igm: "g/L",
   "cll k": "mg/L", "cll l": "mg/L", "d-dimères": "ng/mL", "ddimères": "ng/mL", "cholestérol": "g/L", "cholestérol total": "g/L", "cholestérol non-hdl": "g/L", "triglycérides": "g/L", ldl: "g/L", hdl: "g/L",
@@ -3405,7 +3416,8 @@ function bioText(ls, colIdx) {
     else if (!cat) cat = emojiOf(raw);
     const v = plain(c[colIdx] || "");
     if (!raw || !v || v === "^" || v === "<") continue;
-    const emo = cat || emojiOf(raw);
+    // Coagulation copiée sur la ligne de l'hématologie (son 🔴, retiré comme une pastille, n'est plus là pour la classer)
+    const emo = estCoag(raw) ? "🩸" : cat || emojiOf(raw);
     let name = raw.replace(NO_EMOJI, "").trim();
     let unit = "";
     const m = name.match(/^(.*?)\s*\(([^)]*)\)\s*$/);
@@ -4860,7 +4872,7 @@ const NORMES_DEFAUT = `Normes utilisées par le plugin Outils hospit pour colore
 | Haptoglobine | 0.3 | 2 |  |  | g/L |
 | Acide urique / Uricémie | 150 | 420 | 140 | 340 | µmol/L |
 | B12 | 150 | 650 |  |  | pmol/L |
-| B9 / Folates | 4 | |  |  | ng/mL |
+| B9 / Folates | 7.64 | |  |  | nmol/L |
 | Vitamine D / 25-OH vitamine D | 30 | 60 |  |  | µg/L |
 | TSH | 0.4 | 4 |  |  | mUI/L |
 | T4L / T4 | 12 | 22 |  |  | pmol/L |
@@ -4904,6 +4916,9 @@ function lireNormes(md) {
     const n = { min: nombre(c[iMin]), max: nombre(c[iMax]), minF: nombre(c[iMinF]), maxF: nombre(c[iMaxF]), unite: iU >= 0 ? c[iU] || "" : "" };
     for (const nom of (c[iA] || "").split("/")) if (cle(nom)) normes.set(cle(nom), n);
   }
+  // Libellés raccourcis à l'import : mêmes bornes que l'ancien nom de la note des normes
+  for (const [court, long] of [["idgr", "indicededistribdesgr"], ["myelemie", "myelemieneutrophile"]])
+    if (!normes.has(court) && normes.has(long)) normes.set(court, normes.get(long));
   return normes;
 }
 
@@ -9363,6 +9378,8 @@ const LIBELLES_EXCLUS = [
   /^val\.?\s*ref\b/,
   /^recommandations?\b/,
   /^commentaire (calcemie corrigee|antibiogramme)\b/,
+  /^cofacteurs? du tp\b/,
+  /^osmolarite calculee$/,
   /^analyse image\b/,
   /^graphe\b/,
   /^algorithme\b/,
@@ -9417,6 +9434,9 @@ const ALIAS_LIBELLES = new Map([
   ["tcmh", "TCMH"],
   ["c.c.m.h.", "CCMH"],
   ["ccmh", "CCMH"],
+  ["indice de distrib. des gr", "IDGR"],
+  ["indice de distribution des globules rouges", "IDGR"],
+  ["myelemie neutrophile", "Myélémie"],
   ["plaquettes", "Plaquettes"],
   ["taux de prothrombine", "TP"],
   ["inr", "INR"],
@@ -9444,13 +9464,13 @@ const ALIAS_LIBELLES = new Map([
   ["phosphatemie", "Phosphore"],
   ["phosphoremie", "Phosphore"],
   ["magnesium", "Mg"],
+  ["magnesium plasmatique", "Mg"],
   ["uree", "Urée"],
   ["creatinine", "Créatinine"],
   ["formule ckdepi", "DFG"],
   ["formule ckd-epi", "DFG"],
   ["dfg ckdepi", "DFG"],
   ["dfg ckd-epi", "DFG"],
-  ["osmolarite calculee", "Osmolarité calculée"],
   ["osmolalite", "Osmolalité"],
   // Biochimie
   ["proteines", "Protéines"],
@@ -9560,6 +9580,9 @@ function harmoniserLibelle(label, unit) {
   const base = mPar ? mPar[1].trim() : n;
   const par = mPar ? mPar[2].trim() : "";
 
+  // « Facteur V (accélérine) » : sans la parenthèse
+  if (/^facteur [ivx]+$/.test(base)) return "Facteur " + base.slice(8).toUpperCase();
+
   if (FORMULE_COURT.has(base)) {
     const court = FORMULE_COURT.get(base);
     if (u === "%" || par === "%") return `${court} (%)`;
@@ -9574,6 +9597,13 @@ function harmoniserLibelle(label, unit) {
 
   return label;
 }
+
+// DFG : « mL/min/1.73m² » devient « mL/min »
+const harmoniserUnite = (unit) => unit.replace(/\s*\/\s*1[.,]73\s*m\s*(?:²|2)/i, "");
+
+// B12 et B9 sont rendues dans deux unités : la ligne « soit » (pg/mL, ng/mL) double la première (pmol/L, nmol/L),
+// celle des fiches et des normes
+const DOUBLE_UNITE_RE = /^(vitamine b12|b12|vitamine b9|b9|folates( seriques)?)$/;
 
 function norm(s) {
   return String(s || "")
@@ -9637,9 +9667,9 @@ function estLibelleExclu(libelle) {
 
 const COAG_RE = /^(tp|inr|tca|temps de quick|taux de prothrombine|fibrinogene|taux de fibrinogene|d-?dimeres?|facteur (ii|v|vii|viii|ix|x|xi|xii)|antithrombine|activite anti-?xa)\b/;
 const NFS_LABELS = new Set([
-  "GB", "Hb", "Hématocrite", "VGM", "Indice de distrib. des GR", "Plaquettes",
+  "GB", "Hb", "Hématocrite", "VGM", "IDGR", "Plaquettes",
   "PNN", "Éosinophiles", "Basophiles", "Lymphocytes", "Monocytes",
-  "Myélémie neutrophile", "Réticulocytes",
+  "Myélémie", "Réticulocytes",
 ]);
 
 function emojiPour(discipline, label) {
@@ -9922,7 +9952,8 @@ function parseCyberLabHtml(raw, opts = {}) {
       continue;
     }
 
-    const unit = extractUnit(entry.unitTd);
+    const unit = harmoniserUnite(extractUnit(entry.unitTd));
+    if (norm(label) === "soit" && DOUBLE_UNITE_RE.test(norm(lastKeptLabel)) && /^[pn]g\/ml$/.test(norm(unit))) continue;
     if (norm(label) === "soit" && lastKeptLabel) {
       label = unit ? `${lastKeptLabel} (${unit})` : `${lastKeptLabel} (conv.)`;
     }
@@ -10798,6 +10829,9 @@ const ALIAS_CLE = new Map([
   ["calciumcorrige", "calcium"],
   ["mg", "magnesium"],
   ["magnesium", "magnesium"],
+  ["magnesiumplasmatique", "magnesium"],
+  ["indicededistribdesgr", "idgr"],
+  ["myelemieneutrophile", "myelemie"],
   ["hb", "hb"],
   ["hemoglobine", "hb"],
   ["ht", "hematocrite"],

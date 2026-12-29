@@ -36,10 +36,18 @@ function isExamTable(table) {
   return !!head && [...head.children].some((c) => textOf(c) === "Examen");
 }
 
+// Coagulation : ces examens ont leur bouton 🔴, même écrits avec 🩸 ou 🧪 dans la note
+const COAG_RE = /^(tp|inr|tca|quick|temps de quick|taux de prothrombine|(taux de )?fibrinogene|d-? ?dimeres?|f(ii|v|vii|viii|ix|x|xi|xii)|facteurs? (ii|v|vii|viii|ix|x|xi|xii)|antithrombine|(activite )?anti-?xa|anticoagulant circulant)(?![a-z0-9])/;
+const estCoag = (nom) =>
+  COAG_RE.test((nom || "").replace(/[\p{Extended_Pictographic}\uFE0F]/gu, "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim());
+
 // Catégorie de chaque ligne : premier émoji trouvé dans ses cases, sinon celle de la ligne précédente (cases fusionnées).
 function categorize(table) {
   const rows = corpsDe(table);
   let current = "";
+  const ex = [...enteteDe(table).children].findIndex((c) => textOf(c) === "Examen");
+  // Ancien format (colonne d'émojis fusionnée) : une ligne sortie de son bloc décalerait les autres
+  const simple = ex === 0 && ![...table.rows].some((tr) => [...tr.cells].some((c) => c.rowSpan > 1));
   return rows.map((tr) => {
     // Ligne avec son propre bouton émoji : elle prend la catégorie du bouton. Bouton vide sur une ligne entièrement vide :
     // nouveau bloc sans catégorie (ces lignes étaient rangées à tort dans la dernière catégorie, ☣️ par exemple) ;
@@ -57,7 +65,8 @@ function categorize(table) {
         break;
       }
     }
-    return { tr, cat: current };
+    const coag = simple && (current === "🩸" || current === "🧪") && tr.children[0] && estCoag(textOf(tr.children[0]));
+    return { tr, cat: coag ? "🔴" : current };
   });
 }
 
@@ -288,7 +297,7 @@ const UNITS = {
   asat: "UI/L", alat: "UI/L", ggt: "UI/L", pal: "UI/L", lipase: "UI/L", ldh: "UI/L", cpk: "UI/L",
   bilirubine: "µmol/L", "bilirubine totale": "µmol/L", "bilirubine libre": "µmol/L", "bilirubine conjuguée": "µmol/L",
   ferritine: "µg/L", fer: "µmol/L", transferrine: "g/L", cst: "%", haptoglobine: "g/L",
-  b9: "ng/mL", "folates": "ng/mL", b12: "pmol/L", "vitamine d": "µg/L", "25-oh vitamine d": "µg/L",
+  b9: "nmol/L", "folates": "nmol/L", b12: "pmol/L", "vitamine d": "µg/L", "25-oh vitamine d": "µg/L",
   "glycémie": "g/L", hba1c: "%", "acide urique": "µmol/L", "uricémie": "µmol/L", lactates: "mmol/L",
   tsh: "mUI/L", t4: "pmol/L", "t4l": "pmol/L", psa: "ng/mL", igg: "g/L", iga: "g/L", igm: "g/L",
   "cll k": "mg/L", "cll l": "mg/L", "d-dimères": "ng/mL", "ddimères": "ng/mL", "cholestérol": "g/L", "cholestérol total": "g/L", "cholestérol non-hdl": "g/L", "triglycérides": "g/L", ldl: "g/L", hdl: "g/L",
@@ -371,7 +380,8 @@ function bioText(ls, colIdx) {
     else if (!cat) cat = emojiOf(raw);
     const v = plain(c[colIdx] || "");
     if (!raw || !v || v === "^" || v === "<") continue;
-    const emo = cat || emojiOf(raw);
+    // Coagulation copiée sur la ligne de l'hématologie (son 🔴, retiré comme une pastille, n'est plus là pour la classer)
+    const emo = estCoag(raw) ? "🩸" : cat || emojiOf(raw);
     let name = raw.replace(NO_EMOJI, "").trim();
     let unit = "";
     const m = name.match(/^(.*?)\s*\(([^)]*)\)\s*$/);

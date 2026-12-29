@@ -69,7 +69,7 @@ const NORMES_DEFAUT = `Normes utilisées par le plugin Outils hospit pour colore
 | Haptoglobine | 0.3 | 2 |  |  | g/L |
 | Acide urique / Uricémie | 150 | 420 | 140 | 340 | µmol/L |
 | B12 | 150 | 650 |  |  | pmol/L |
-| B9 / Folates | 4 | |  |  | ng/mL |
+| B9 / Folates | 7.64 | |  |  | nmol/L |
 | Vitamine D / 25-OH vitamine D | 30 | 60 |  |  | µg/L |
 | TSH | 0.4 | 4 |  |  | mUI/L |
 | T4L / T4 | 12 | 22 |  |  | pmol/L |
@@ -113,6 +113,9 @@ function lireNormes(md) {
     const n = { min: nombre(c[iMin]), max: nombre(c[iMax]), minF: nombre(c[iMinF]), maxF: nombre(c[iMaxF]), unite: iU >= 0 ? c[iU] || "" : "" };
     for (const nom of (c[iA] || "").split("/")) if (cle(nom)) normes.set(cle(nom), n);
   }
+  // Libellés raccourcis à l'import : mêmes bornes que l'ancien nom de la note des normes
+  for (const [court, long] of [["idgr", "indicededistribdesgr"], ["myelemie", "myelemieneutrophile"]])
+    if (!normes.has(court) && normes.has(long)) normes.set(court, normes.get(long));
   return normes;
 }
 

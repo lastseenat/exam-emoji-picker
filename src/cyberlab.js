@@ -41,6 +41,8 @@ const LIBELLES_EXCLUS = [
   /^val\.?\s*ref\b/,
   /^recommandations?\b/,
   /^commentaire (calcemie corrigee|antibiogramme)\b/,
+  /^cofacteurs? du tp\b/,
+  /^osmolarite calculee$/,
   /^analyse image\b/,
   /^graphe\b/,
   /^algorithme\b/,
@@ -95,6 +97,9 @@ const ALIAS_LIBELLES = new Map([
   ["tcmh", "TCMH"],
   ["c.c.m.h.", "CCMH"],
   ["ccmh", "CCMH"],
+  ["indice de distrib. des gr", "IDGR"],
+  ["indice de distribution des globules rouges", "IDGR"],
+  ["myelemie neutrophile", "Myélémie"],
   ["plaquettes", "Plaquettes"],
   ["taux de prothrombine", "TP"],
   ["inr", "INR"],
@@ -122,13 +127,13 @@ const ALIAS_LIBELLES = new Map([
   ["phosphatemie", "Phosphore"],
   ["phosphoremie", "Phosphore"],
   ["magnesium", "Mg"],
+  ["magnesium plasmatique", "Mg"],
   ["uree", "Urée"],
   ["creatinine", "Créatinine"],
   ["formule ckdepi", "DFG"],
   ["formule ckd-epi", "DFG"],
   ["dfg ckdepi", "DFG"],
   ["dfg ckd-epi", "DFG"],
-  ["osmolarite calculee", "Osmolarité calculée"],
   ["osmolalite", "Osmolalité"],
   // Biochimie
   ["proteines", "Protéines"],
@@ -238,6 +243,9 @@ function harmoniserLibelle(label, unit) {
   const base = mPar ? mPar[1].trim() : n;
   const par = mPar ? mPar[2].trim() : "";
 
+  // « Facteur V (accélérine) » : sans la parenthèse
+  if (/^facteur [ivx]+$/.test(base)) return "Facteur " + base.slice(8).toUpperCase();
+
   if (FORMULE_COURT.has(base)) {
     const court = FORMULE_COURT.get(base);
     if (u === "%" || par === "%") return `${court} (%)`;
@@ -252,6 +260,13 @@ function harmoniserLibelle(label, unit) {
 
   return label;
 }
+
+// DFG : « mL/min/1.73m² » devient « mL/min »
+const harmoniserUnite = (unit) => unit.replace(/\s*\/\s*1[.,]73\s*m\s*(?:²|2)/i, "");
+
+// B12 et B9 sont rendues dans deux unités : la ligne « soit » (pg/mL, ng/mL) double la première (pmol/L, nmol/L),
+// celle des fiches et des normes
+const DOUBLE_UNITE_RE = /^(vitamine b12|b12|vitamine b9|b9|folates( seriques)?)$/;
 
 function norm(s) {
   return String(s || "")
@@ -315,9 +330,9 @@ function estLibelleExclu(libelle) {
 
 const COAG_RE = /^(tp|inr|tca|temps de quick|taux de prothrombine|fibrinogene|taux de fibrinogene|d-?dimeres?|facteur (ii|v|vii|viii|ix|x|xi|xii)|antithrombine|activite anti-?xa)\b/;
 const NFS_LABELS = new Set([
-  "GB", "Hb", "Hématocrite", "VGM", "Indice de distrib. des GR", "Plaquettes",
+  "GB", "Hb", "Hématocrite", "VGM", "IDGR", "Plaquettes",
   "PNN", "Éosinophiles", "Basophiles", "Lymphocytes", "Monocytes",
-  "Myélémie neutrophile", "Réticulocytes",
+  "Myélémie", "Réticulocytes",
 ]);
 
 function emojiPour(discipline, label) {
@@ -600,7 +615,8 @@ function parseCyberLabHtml(raw, opts = {}) {
       continue;
     }
 
-    const unit = extractUnit(entry.unitTd);
+    const unit = harmoniserUnite(extractUnit(entry.unitTd));
+    if (norm(label) === "soit" && DOUBLE_UNITE_RE.test(norm(lastKeptLabel)) && /^[pn]g\/ml$/.test(norm(unit))) continue;
     if (norm(label) === "soit" && lastKeptLabel) {
       label = unit ? `${lastKeptLabel} (${unit})` : `${lastKeptLabel} (conv.)`;
     }
