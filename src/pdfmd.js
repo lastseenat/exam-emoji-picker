@@ -1398,7 +1398,8 @@ function constantesUrgences(pages) {
 function nettoyerUrgences(text,pages) {
   const motif = text.search(/^(?:#+\s*)?(?:\*{1,3})?Motif\s*:/im);
   const header = text.slice(0,motif);
-  if(motif<0 || !/(?:compte[- ]rendu urgences|d['’]Accueil des\s*(?:#+\s*)?Urgences|Service\s+d['’]Accueil\b[\s\S]{0,160}\bdes\s+(?:#+\s*)?Urgences)/i.test(header)
+  // L'identité du patient, à gauche, peut s'intercaler entre les lignes du titre « Service / d'Accueil des / Urgences »
+  if(motif<0 || !(/compte[- ]rendu urgences/i.test(header) || (/d['’]Accueil\b/i.test(header) && /\bUrgences\b/i.test(header)))
       || !/Date d['’]entrée\s*:/i.test(header)) return text;
   const entree = header.match(/Date d['’]entrée\s*:?\*{0,3}\s*(\d{1,2}\/\d{1,2}\/\d{2,4}(?: à \d{1,2}h\d{2})?)/i);
   const adresse = header.match(/^(?:\*{1,3})?Adressé par\s*:?\*{0,3}\s*([^\n]*?)(?:\s*(?:\*{1,3})?courrier médical\s*:.*)?$/im);
