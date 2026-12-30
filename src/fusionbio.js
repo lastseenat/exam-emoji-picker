@@ -85,6 +85,7 @@ const ALIAS_CLE = new Map([
   ["urines", "ecbu"],
   ["urinestubeborate", "ecbu"],
   ["ecbu", "ecbu"],
+  ["expectoration", "ecbc"],
   ["tsh", "tsh"],
   ["tshus", "tsh"],
   ["cpk", "cpk"],
@@ -187,7 +188,7 @@ function parseDateCol(header, fallbackYear) {
 function estSablier(val) {
   const t = cleanText(val);
   if (!t) return false;
-  if (/^⏳/.test(t)) return true;
+  if (/^[⏳⌛]/.test(t)) return true;
   const n = normBasic(t);
   return /^\(?\s*(en\s*cours|demandee?s?)\b/.test(n);
 }
@@ -344,6 +345,9 @@ function mergeCellsValue(tgtVal, srcVal) {
   if (tEmpty) return { value: srcVal, action: "added" };
   const tWait = estSablier(tgtVal);
   const sWait = estSablier(srcVal);
+  // Sablier nu, puis résultat partiel (« ⏳ Aspect : … ») : prendre le partiel
+  if (tWait && sWait && /^[⏳⌛]\uFE0F?$/.test(cleanText(tgtVal)) && cleanText(srcVal).length > 2 && /^[⏳⌛]/.test(cleanText(srcVal)))
+    return { value: srcVal, action: "replaced_hourglass" };
   if (tWait && sWait) return { value: tgtVal, action: "duplicate" };
   if (tWait && !sWait) return { value: srcVal, action: "replaced_hourglass" };
   if (sWait && !tWait) return { value: tgtVal, action: "kept_real" };

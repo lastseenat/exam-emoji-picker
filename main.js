@@ -9941,6 +9941,7 @@ const ALIAS_LIBELLES = new Map([
   ["urines - tube borate", "ECBU"],
   ["hemoculture", "Hémocultures"],
   ["hemocultures", "Hémocultures"],
+  ["expectoration", "ECBC"],
 ]);
 
 const FORMULE_COURT = new Map([
@@ -10243,6 +10244,7 @@ function normaliserValeur(val, labelFinal) {
   if (/^positi(f|ve)$/.test(n)) return "➕";
   if (labelFinal === "ECBU" && /^urines?\s*-\s*tube\s*borate\b/.test(n)) return "⏳";
   if (labelFinal === "Hémocultures" && /^hemocultures?\s*-\s*ponction\b/.test(n)) return "⏳";
+  if (labelFinal === "ECBC" && /^expectoration\b/.test(n)) return "⏳";
   if (/^traitement\s*:?$/.test(norm(labelFinal)) && /pas de\s+(?:tt|traitement)\s+anticoagulant/.test(n)) return "";
   if (NFS_LABELS.has(labelFinal)) return arrondirUnDecimal(val);
   return arrondirSiDeuxChiffres(val);
@@ -10511,6 +10513,168 @@ function parseCyberLabHtml(raw, opts = {}) {
   return { orders: keptOrders, observations: keptObs, textes, mode: layout.mode };
 }
 
+// ===== Page « microbiologie » de CyberLab (table microBiologyList__table) : une ligne par prélèvement, dont le détail est
+// un tableau HTML rangé dans l'attribut data-childhtml. Rien de l'en-tête patient, du dossier, du prescripteur ni des
+// infobulles (nom du valideur) n'est repris. Toute ligne d'une forme inconnue est signalée, jamais devinée.
+const A_LIRE = "⚠️ À lire dans CyberLab";
+
+function isMicrobioHtml(raw) {
+  return typeof raw === "string" && /<table\b[^>]*id=["']microBiologyList__table["']/i.test(raw);
+}
+
+function examenPrincipal(materiel) {
+  const n = norm(materiel);
+  if (/^urines?\b/.test(n)) return "ECBU";
+  if (/^(expectoration|crachat)/.test(n)) return "ECBC";
+  if (/^hemoculture/.test(n)) return "Hémocultures";
+  return cleanInline(materiel).split(" - ")[0];
+}
+
+// Recherche rendue à part de l'examen principal (antigénurie, PCR, toxine) : son nom, sinon ""
+function examenSepare(label) {
+  const n = norm(label);
+  if (/antigene urinaire/.test(n)) {
+    if (/legionella/.test(n)) return "Antigénurie Legionella";
+    if (/pneumoniae|pneumocoque/.test(n)) return "Antigénurie pneumococcique";
+  }
+  return /^(recherche|detection|depistage|rt-?pcr|pcr|antigene|toxine)\b/.test(n) ? label : "";
+}
+
+const TITRE_CONNU_RE = /^(\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}\b|culture$|conclusion$|flacon (an)?aerobie$|examen (cyto)?bacteriologique\b)|\bechantillon n° ?:/;
+
+function parseDetailMicrobio(html, Parser, principal) {
+  const doc = new Parser().parseFromString("<table><tbody>" + html + "</tbody></table>", "text/html");
+  const table = doc.querySelector("table.microbiologyResult");
+  const examens = new Map();
+  const examen = (nom) => {
+    if (!examens.has(nom)) examens.set(nom, { nom, parties: [], textes: [], attente: false, annule: false, motif: "", inconnu: false });
+    return examens.get(nom);
+  };
+  let courant = examen(principal);
+  if (!table) {
+    courant.inconnu = true;
+    return [...examens.values()];
+  }
+  for (const tr of directRows(table, "tbody")) {
+    const cells = directCells(tr);
+    if (cells.length === 1 && hasClass(cells[0], "bold")) {
+      const titre = norm(textWithBreaks(cells[0]));
+      if (!TITRE_CONNU_RE.test(titre)) courant.inconnu = true;
+      if (/^(culture$|flacon|examen (cyto)?bact)/.test(titre)) courant = examen(principal);
+      continue;
+    }
+    const label = cells.length ? cleanInline(textWithBreaks(cells[0])) : "";
+    const kbds = cells.length === 2 ? [...cells[1].querySelectorAll("kbd")] : [];
+    const valeurs = kbds.map((k) => cleanInline(textWithBreaks(k))).filter(Boolean);
+    // Tout le texte de la ligne doit être dans son libellé et ses valeurs, sinon la forme est inconnue (antibiogramme…)
+    const sansEspaces = (s) => norm(s).replace(/\s/g, "");
+    const connu =
+      cells.length === 2 &&
+      hasClass(cells[0], "valueDescription") &&
+      label &&
+      valeurs.length > 0 &&
+      cells[1].querySelectorAll("tr").length <= 1 &&
+      sansEspaces(textWithBreaks(cells[1])) === sansEspaces(valeurs.join(""));
+    if (!connu) {
+      if (cleanInline(textWithBreaks(tr))) courant.inconnu = true;
+      continue;
+    }
+    const n = norm(label);
+    const conclusion = /^(conclusion|commentaire|interpretation|remarque)\b/.test(n);
+    const separe = conclusion ? "" : examenSepare(label);
+    if (separe) courant = examen(separe);
+
+    if (/^\(?non applicable\)?$/.test(norm(valeurs[0]))) {
+      courant.annule = true;
+      const m = valeurs.slice(1).join(" ").match(/NC\s*:\s*(.+)$/i);
+      if (m && !courant.motif) courant.motif = m[1].replace(/\s+pour les examens prescrits$/i, "").toLowerCase().replace(/^echantillon/, "échantillon");
+      continue;
+    }
+    const attente = /^\(?\s*(en cours|demandee?s?)\b/.test(norm(valeurs[0]));
+    if (attente) courant.attente = true;
+    if (conclusion) {
+      if (!attente) courant.textes.push(valeurs.join(" "));
+      continue;
+    }
+    if (separe) {
+      if (!attente) courant.parties.push(normaliserValeur(valeurs.join(" "), ""));
+      continue;
+    }
+    const nom = /anaerobie/.test(n) ? "Anaérobie" : /aerobie/.test(n) ? "Aérobie" : /^examen (cyto)?bacteriologique/.test(n) ? "Culture" : label;
+    courant.parties.push({ nom, valeur: attente ? "en cours" : valeurs.join(" "), attente });
+  }
+  return [...examens.values()];
+}
+
+function valeurMicrobio(e) {
+  const reel = e.parties.some((p) => typeof p === "string" || !p.attente);
+  const lignes = reel ? e.parties.map((p) => (typeof p === "string" ? p : p.nom + " : " + p.valeur)) : [];
+  if (e.annule && !lignes.length && !e.attente) lignes.push("Non réalisé" + (e.motif ? " : " + e.motif : ""));
+  else if (e.annule) lignes.push("Une partie non réalisée" + (e.motif ? " : " + e.motif : ""));
+  if (e.inconnu) lignes.unshift(A_LIRE);
+  // Le sablier en tête : la fusion remplacera la case par le résultat définitif
+  if (e.attente) lignes[0] = lignes.length ? "⏳ " + lignes[0] : "⏳";
+  return lignes.join("\n");
+}
+
+function parseMicrobioHtml(raw, opts = {}) {
+  const Parser = opts.DOMParser || globalThis.DOMParser;
+  if (!Parser) throw new Error("DOMParser indisponible");
+  const doc = new Parser().parseFromString(raw, "text/html");
+  const table = doc.getElementById("microBiologyList__table");
+  if (!table) throw new Error("Tableau de microbiologie introuvable");
+  const entetes = directCells(directRows(table, "thead")[0] || doc.createElement("tr")).map((c) => norm(c.textContent));
+  const iDate = entetes.indexOf("date");
+  const iMateriel = entetes.indexOf("materiel");
+  if (iDate < 0 || iMateriel < 0) throw new Error("Colonnes de microbiologie non reconnues");
+
+  const lus = directRows(table, "tbody")
+    .filter((tr) => hasClass(tr, "microBiologyList__row--parent"))
+    .map((tr) => {
+      const cells = directCells(tr);
+      const m = cleanInline(cells[iDate] ? cells[iDate].textContent : "").match(/(\d{2}\/\d{2}\/\d{4})(?:\s+(\d{2}:\d{2}))?/);
+      const date = m ? m[1] : "";
+      const principal = examenPrincipal(cells[iMateriel] ? cells[iMateriel].textContent : "") || "Prélèvement";
+      const order = { date, time: (m && m[2]) || "", status: "", label: date || "Date inconnue" };
+      return { order, examens: parseDetailMicrobio(tr.getAttribute("data-childhtml") || "", Parser, principal) };
+    })
+    .reverse()
+    .sort((a, b) => orderKey(a.order).localeCompare(orderKey(b.order)));
+
+  // Prélèvements du même jour : une seule colonne tant qu'aucun examen ne s'y répète
+  const prelevements = [];
+  for (const p of lus) {
+    const jour = prelevements.find((q) => p.order.date && q.order.date === p.order.date && !p.examens.some((e) => q.examens.some((x) => x.nom === e.nom)));
+    if (!jour) prelevements.push({ order: { ...p.order }, examens: [...p.examens] });
+    else {
+      jour.examens.push(...p.examens);
+      if (p.order.time > jour.order.time) jour.order.time = p.order.time;
+    }
+  }
+
+  // Ceinture et bretelles : le nom du patient ne sort jamais, même cité dans une conclusion
+  const patient = doc.querySelector(".patientName");
+  const noms = patient ? cleanInline(patient.textContent).split(/[^\p{L}]+/u).filter((x) => x.length > 2) : [];
+  const sansNom = (s) => noms.reduce((t, x) => t.replace(new RegExp("(?<!\\p{L})" + x + "(?!\\p{L})", "gu"), "…"), s);
+
+  const observations = [];
+  const textes = [];
+  let incomplet = false;
+  prelevements.forEach((p, idx) => {
+    for (const e of p.examens) {
+      const valeur = sansNom(valeurMicrobio(e));
+      if (!valeur && !e.textes.length) continue;
+      if (e.inconnu) incomplet = true;
+      const label = sansNom(e.nom);
+      let o = observations.find((x) => x.label === label);
+      if (!o) observations.push((o = { discipline: "Microbiologie", section: "", label, unit: "", emoji: "☣️", values: prelevements.map(() => "") }));
+      o.values[idx] = valeur;
+      for (const t of e.textes) textes.push({ emoji: "☣️", label, idx, texte: sansNom(t), order: p.order });
+    }
+  });
+  return { orders: prelevements.map((p) => p.order), observations, textes, mode: "microbio", incomplet };
+}
+
 function orderKey(o) {
   const m = (o.date || "").match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
   if (!m) return "00000000" + (o.time || "00:00").replace(":", "");
@@ -10518,17 +10682,18 @@ function orderKey(o) {
 }
 
 function noteNameFor(data) {
+  const suffixe = data.mode === "microbio" ? " microbio" : "";
   const latest = [...data.orders].sort((a, b) => orderKey(b).localeCompare(orderKey(a)))[0];
   if (latest && latest.date) {
     const m = latest.date.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
     if (m) {
       const heure = latest.time ? " " + latest.time.replace(":", "h") : "";
-      return `CyberLab ${m[3]}-${m[2]}-${m[1]}${heure}`;
+      return `CyberLab ${m[3]}-${m[2]}-${m[1]}${heure}${suffixe}`;
     }
   }
   const now = new Date();
   const pad = (n) => String(n).padStart(2, "0");
-  return `CyberLab ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}h${pad(now.getMinutes())}`;
+  return `CyberLab ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}h${pad(now.getMinutes())}${suffixe}`;
 }
 
 function formaterDateEntete(date, anneeCourante = new Date().getFullYear()) {
@@ -10546,7 +10711,7 @@ function formatMarkdown(data, anneeCourante) {
   ];
   const sep = headers.map(() => "---");
   const lines = [
-    "# 🧪 Biologie CyberLab",
+    data.mode === "microbio" ? "# ☣️ Microbiologie CyberLab" : "# 🧪 Biologie CyberLab",
     "",
     `| ${headers.map(mdCell).join(" | ")} |`,
     `| ${sep.join(" | ")} |`,
@@ -10618,6 +10783,7 @@ class CyberLabPlugin extends Plugin {
     const path = file.path;
     const avertir =
       this.app.workspace.layoutReady && /^html?$/i.test(file.extension) && !/_(files|fichiers)\//i.test(path);
+    const demarrage = !this.app.workspace.layoutReady;
     const taille = async () => {
       const st = await this.app.vault.adapter.stat(path);
       return st ? st.size : 0;
@@ -10632,7 +10798,7 @@ class CyberLabPlugin extends Plugin {
           this.timers.delete(path);
           // Encore vide : le prochain « modify » relancera
           if (!t || !(this.app.vault.getAbstractFileByPath(path) instanceof TFile)) return;
-          await this.convertFile(file, { open: true, warnIfNotCyberLab: avertir });
+          await this.convertFile(file, { open: true, warnIfNotCyberLab: avertir, demarrage });
         } catch (err) {
           console.error("[Outils hospit / cyberlab] Attente du fichier :", err);
         }
@@ -10704,14 +10870,17 @@ class CyberLabPlugin extends Plugin {
     this.convertingPaths.add(file.path);
     try {
       const raw = await this.app.vault.read(file);
-      if (!isCyberLabHtml(raw)) {
+      const microbio = isMicrobioHtml(raw);
+      if (!microbio && !isCyberLabHtml(raw)) {
         if (opts.warnIfNotCyberLab) {
           new Notice(`« ${file.name} » n'est pas un export CyberLab reconnu.`, 4000);
         }
         return false;
       }
 
-      const data = parseCyberLabHtml(raw);
+      const data = microbio ? parseMicrobioHtml(raw) : parseCyberLabHtml(raw);
+      // Source gardée car lue en partie : ne pas refaire la même note à chaque ouverture d'Obsidian
+      if (data.incomplet && opts.demarrage) return false;
       const md = formatMarkdown(data);
       if (!md) {
         new Notice(`Aucun résultat exploitable dans « ${file.name} » : source conservée.`, 5000);
@@ -10725,10 +10894,14 @@ class CyberLabPlugin extends Plugin {
         throw new Error("Vérification d'écriture échouée : source conservée");
       }
 
-      const dirTrashed = await this.trashSourceAndFiles(file);
+      const dirTrashed = data.incomplet ? false : await this.trashSourceAndFiles(file);
       if (opts.open) {
         const leaf = this.app.workspace.getLeaf("tab");
         await leaf.openFile(createdFile);
+      }
+      if (data.incomplet) {
+        new Notice("Microbiologie lue en partie : les cases « ⚠️ » sont à lire dans CyberLab. Export conservé.", 10000);
+        return true;
       }
       new Notice(
         `CyberLab converti : ${data.observations.length} examens, ${data.orders.length} prélèvements · source${dirTrashed ? " et dossier _files" : ""} en corbeille`,
@@ -10746,6 +10919,8 @@ class CyberLabPlugin extends Plugin {
 }
 
 CyberLabPlugin._test = {
+  isMicrobioHtml,
+  parseMicrobioHtml,
   isCyberLabHtml,
   parseCyberLabHtml,
   formatMarkdown,
@@ -11452,6 +11627,7 @@ const ALIAS_CLE = new Map([
   ["urines", "ecbu"],
   ["urinestubeborate", "ecbu"],
   ["ecbu", "ecbu"],
+  ["expectoration", "ecbc"],
   ["tsh", "tsh"],
   ["tshus", "tsh"],
   ["cpk", "cpk"],
@@ -11554,7 +11730,7 @@ function parseDateCol(header, fallbackYear) {
 function estSablier(val) {
   const t = cleanText(val);
   if (!t) return false;
-  if (/^⏳/.test(t)) return true;
+  if (/^[⏳⌛]/.test(t)) return true;
   const n = normBasic(t);
   return /^\(?\s*(en\s*cours|demandee?s?)\b/.test(n);
 }
@@ -11711,6 +11887,9 @@ function mergeCellsValue(tgtVal, srcVal) {
   if (tEmpty) return { value: srcVal, action: "added" };
   const tWait = estSablier(tgtVal);
   const sWait = estSablier(srcVal);
+  // Sablier nu, puis résultat partiel (« ⏳ Aspect : … ») : prendre le partiel
+  if (tWait && sWait && /^[⏳⌛]\uFE0F?$/.test(cleanText(tgtVal)) && cleanText(srcVal).length > 2 && /^[⏳⌛]/.test(cleanText(srcVal)))
+    return { value: srcVal, action: "replaced_hourglass" };
   if (tWait && sWait) return { value: tgtVal, action: "duplicate" };
   if (tWait && !sWait) return { value: srcVal, action: "replaced_hourglass" };
   if (sWait && !tWait) return { value: tgtVal, action: "kept_real" };
