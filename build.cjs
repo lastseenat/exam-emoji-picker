@@ -18,7 +18,7 @@ const MODULES = [
   ["questions", "Vue Questions d'analyse : liste toutes les questions numérotées dans l'ordre avec le bouton Lu"],
   ["effaceur", "Bouton Effacer : retire de la note les termes de la note SCRIPT"],
   ["pdfmd", "PDF vers Markdown : bouton sur les PDF ouverts, clic droit et commande"],
-  ["videraclasser", "Bouton Vider À classer : vide les notes Markdown du dossier À classer après confirmation"],
+  ["videraclasser", "Bouton Vider À classer : vide les notes de dossier de À classer après confirmation"],
   ["cyberlab", "CyberLab : convertit les exports HTML CyberLab en note Markdown anonymisée"],
   ["imagemask", "Images : rognage et masquage définitif par carrés noirs (réencodage sans métadonnées)"],
   ["fusionbio", "Biologie : fusion de deux tableaux d'examens sans doublons et remplacement des sabliers"],

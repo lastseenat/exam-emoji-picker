@@ -833,6 +833,9 @@ class LocalOcr {
       this.worker.postMessage({action,payload,workerId:"local",jobId:action});
     });
   }
+  mode(psm) {
+    return this.call("setParameters",{params:{tessedit_pageseg_mode:psm}});
+  }
   stop() {
     this.worker?.terminate();
     if(this.url) URL.revokeObjectURL(this.url);
@@ -866,9 +869,123 @@ class LocalOcr {
   }
 }
 
+// CR des urgences réduit à des images (PDF masqué) : les traits des cadres font sauter des lignes à l'OCR.
+// Efface tout trait long (cadres, soulignés, carrés noirs) et rend les positions des traits.
+function effacerTraits(canvas) {
+  const w=canvas.width, h=canvas.height, ctx=canvas.getContext("2d");
+  const img=ctx.getImageData(0,0,w,h), d=img.data, noir=new Uint8Array(w*h), trait=new Uint8Array(w*h);
+  for(let i=0;i<noir.length;i++) noir[i]=d[i*4]+d[i*4+1]+d[i*4+2]<540 ? 1 : 0;
+  const horizontaux=[], verticaux=[];
+  const suivre=(n,m,pas,saut,min,liste)=>{
+    for(let a=0;a<n;a++) for(let b=0,debut=0;b<=m;b++) {
+      if(b<m && noir[a*saut+b*pas]) continue;
+      if(b-debut>=min) {
+        liste.push({pos:a,de:debut,a:b});
+        for(let k=debut;k<b;k++) trait[a*saut+k*pas]=1;
+      }
+      debut=b+1;
+    }
+  };
+  suivre(h,w,1,w,Math.round(w*0.055),horizontaux);
+  suivre(w,h,w,1,Math.round(h*0.0165),verticaux);
+  for(let y=0;y<h;y++) for(let x=0;x<w;x++) {
+    if(!trait[y*w+x]) continue;
+    for(let v=Math.max(0,y-1);v<=Math.min(h-1,y+1);v++) for(let u=Math.max(0,x-1);u<=Math.min(w-1,x+1);u++) {
+      const k=(v*w+u)*4;
+      d[k]=d[k+1]=d[k+2]=255;
+    }
+  }
+  ctx.putImageData(img,0,0);
+  return {horizontaux,verticaux};
+}
+
+const ENTETES_URGENCES = [
+  [/^date/i,"Date/Heure"],[/^f[c€e]$/i,"FC"],[/^t.?$/i,"T°"],[/^fr$/i,"FR"],[/^satur/i,"Saturation"],
+  [/^d[ée]bit/i,"DébitO²"],[/^avec/i,"AvecousansO²"],[/^pam$/i,"PAM"],[/^pa$/i,"PA"],[/^glyc/i,"glycémie"],
+  [/^douleur.*evs/i,"douleurEVS"],[/^douleur.*en$/i,"douleurEN"],[/^glasg/i,"Glasgow"],[/^pose/i,"PoseVVP"],
+  [/^taille/i,"tailledéclarée"],[/^statut/i,"StatutCOVID"],[/^nih/i,"NIHSS"],[/^c[ée]ton/i,"Cétonémie"],
+];
+
+// Tableau des constantes lu case par case, d'après ses traits. Rend un mot par case, ou null si le tableau n'est pas sûr.
+async function casesConstantes(canvas,traits,words,ocr,width,height) {
+  const px=canvas.width/width, haut=t=>(height-t.transform[5]-t.height)*px;
+  const titre=words.find(t=>/^Surveillances/i.test(t.str));
+  if(!titre) return null;
+  const regrouper=l=>[...new Set(l)].sort((a,b)=>a-b).filter((v,i,t)=>!i || v-t[i-1]>4);
+  const bas=haut(titre);
+  const larges=traits.horizontaux.filter(t=>t.pos>bas && t.a-t.de>canvas.width*0.6);
+  const debut=Math.min(...larges.map(t=>t.pos));
+  if(!Number.isFinite(debut) || debut-bas>canvas.height*0.06) return null;
+  const bords=traits.verticaux.filter(t=>t.de<=debut+8 && t.a>debut+20);
+  if(!bords.length) return null;
+  const fin=Math.max(...bords.map(t=>t.a));
+  const xs=regrouper(bords.filter(t=>t.a>=fin-8).map(t=>t.pos));
+  const ys=regrouper(larges.filter(t=>t.pos<=fin+8).map(t=>t.pos));
+  if(xs.length<7 || ys.length<3) return null;
+  const lire=async(x,y,r,b)=>{
+    const w=r-x, h=b-y, source=canvas.getContext("2d").getImageData(x,y,w,h).data;
+    let encre=0;
+    for(let i=0;i<source.length;i+=4) if(source[i]+source[i+1]+source[i+2]<380) encre++;
+    if(encre<12) return "";
+    const c=document.createElement("canvas"), marge=30;
+    c.width=w*2+marge*2; c.height=h*2+marge*2;
+    const ctx=c.getContext("2d");
+    ctx.fillStyle="white"; ctx.fillRect(0,0,c.width,c.height);
+    ctx.imageSmoothingQuality="high";
+    ctx.drawImage(canvas,x,y,w,h,marge,marge,w*2,h*2);
+    return (await ocr.words(c,c.width,c.height)).map(t=>t.str).join("") || "?"; // case remplie mais illisible
+  };
+  const items=[], colonnes=[];
+  await ocr.mode("6");
+  try {
+    for(let j=0;j<ys.length-1;j++) for(let i=0;i<xs.length-1;i++) {
+      let str=await lire(xs[i]+4,ys[j]+4,xs[i+1]-3,ys[j+1]-3);
+      if(!str) continue;
+      if(!j) str=ENTETES_URGENCES.find(([re])=>re.test(str))?.[1] ?? str;
+      else {
+        str=str.replace(/^[|:;'‘’]+|[|;'‘’]+$/g,"").replace(/,/g,".");
+        // Le point de « 36 / .8 » coupé sur deux lignes se perd
+        if(colonnes[i]==="T°") str=str.replace(/^(3\d|4[0-3])(\d)$/,"$1.$2");
+      }
+      if(!j) colonnes[i]=str;
+      items.push({str,ligne:"c"+j,width:(xs[i+1]-xs[i])/px-16,height:11,
+        transform:[11,0,0,11,xs[i]/px+2,height-ys[j]/px-13]});
+    }
+  } finally { await ocr.mode("3"); }
+  return {items,haut:height-ys[0]/px,bas:height-ys.at(-1)/px};
+}
+
+async function pageUrgences(canvas,ocr,width,height) {
+  const traits=effacerTraits(canvas);
+  let items=await ocr.words(canvas,width,height);
+  // Une seule taille et une seule hauteur par ligne, sinon chaque mot plus grand devient un titre
+  const lignes=new Map();
+  for(const t of items) lignes.set(t.ligne,[...(lignes.get(t.ligne)||[]),t]);
+  const constantes=await casesConstantes(canvas,traits,items,ocr,width,height);
+  for(const ligne of lignes.values()) {
+    const ys=ligne.map(t=>t.transform[5]).sort((a,b)=>a-b), y=ys[Math.floor(ys.length/2)];
+    ligne.forEach((t,i)=>{
+      t.transform=[11,0,0,11,t.transform[4],y];
+      t.height=11;
+      if(t.str==="|") t.str="l";
+      if(t.str==="O" && ligne[i-1]?.str.endsWith(":")) t.str="0";
+      if(!i) t.str=t.str.replace(/^TIT(?=:?$)/,"TTT");
+    });
+  }
+  // Le logo et le titre en deux colonnes gênent la reconnaissance de l'en-tête
+  const entree=items.find((t,i)=>/^Date$/i.test(t.str) && /^d['’]entr[ée]e/i.test(items[i+1]?.str||""));
+  if(entree) {
+    const y=entree.transform[5];
+    items=items.filter(t=>t.transform[5]<=y+5);
+    items.unshift({str:"Service d’Accueil des Urgences",ligne:"titre",width:150,height:11,transform:[11,0,0,11,entree.transform[4],y+40]});
+  }
+  if(constantes) items=items.filter(t=>t.transform[5]>constantes.haut-2 || t.transform[5]<constantes.bas-2).concat(constantes.items);
+  return items;
+}
+
 async function readPdfPages(pdfDoc) {
   const pages = [], ocr = new LocalOcr();
-  let notice;
+  let notice, urgences = false;
   try {
     for(let i=1;i<=pdfDoc.numPages;i++) {
       const page = await pdfDoc.getPage(i);
@@ -885,11 +1002,13 @@ async function readPdfPages(pdfDoc) {
       canvas.width = Math.ceil(viewport.width);
       canvas.height = Math.ceil(viewport.height);
       await page.render({canvasContext:canvas.getContext("2d",{alpha:false}),viewport,background:"white"}).promise;
-      let items = await ocr.words(canvas,width,height);
+      let items = urgences ? [] : await ocr.words(canvas,width,height);
       // La colonne des praticiens se mélange au compte rendu, on relit la page sans elle
       const lu = items.map(t=>t.str).join(" ");
+      if(/constantes\s+relev[ée]es\s+aux\s+urgences/i.test(lu) || (i===1 && /Accueil\s+des\b/i.test(lu) && /\bUrgences\b/i.test(lu) && /Motif/i.test(lu))) urgences = true;
+      if(urgences) items = await pageUrgences(canvas,ocr,width,height);
       const colonne = re=>items.filter(t=>t.transform[4]<width*0.3 && re.test(t.str)).length>=3;
-      const modele =
+      const modele = urgences ? null :
         /JEAN\s+PERRIN/i.test(lu) && colonne(/^(?:DEPARTEMENT|IMAGERIE|MEDECINE|NUCLEAIRE|RADIOLOGIE|SENOLOGIE|Responsable|Cadre)$/i) ? ["jeanPerrin",0.32] :
         /Gabriel\s+Montpied/i.test(lu) && /RADIOLOGIE/i.test(lu) && colonne(/^(?:Responsable|Radiologues,?|Chefs?|Médecins|Anesthésistes-Réanimateurs,?|Cadres?)$/i) ? ["montpied",0.24] : null;
       if(modele) {

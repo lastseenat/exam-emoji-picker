@@ -9,6 +9,12 @@ function estDansAClasser(path) {
   return norm.startsWith(DOSSIER.normalize("NFC") + "/");
 }
 
+// Seulement la note du dossier (« X/X.md »), jamais les autres documents du patient
+function estNoteDeDossier(path) {
+  const parts = String(path || "").normalize("NFC").split("/");
+  return parts.length > 1 && estDansAClasser(path) && parts.at(-1) === parts.at(-2) + ".md";
+}
+
 function vuesOuvertesPour(app, file) {
   return app.workspace
     .getLeavesOfType("markdown")
@@ -48,7 +54,7 @@ async function preparer(app, now=Date.now(), apres=false) {
   const fichiers=app.vault.getFiles().sort((a,b)=>a.path.localeCompare(b.path,"fr"));
   for (const f of fichiers) {
     if(image(f)) { photos.push(f); continue; }
-    const aVider=!apres && f.extension==="md" && estDansAClasser(f.path);
+    const aVider=!apres && f.extension==="md" && estNoteDeDossier(f.path);
     const aRetirer=!apres && archive(f) && ancien(f,now);
     if(!aRetirer && !/^(md|canvas|base|html?|txt|json|css|excalidraw|xml)$/i.test(f.extension)) continue;
     const source = aRetirer && f.extension!=="md" ? null : await app.vault.read(f);
@@ -132,7 +138,7 @@ class ConfirmationViderModal extends Modal {
 
     this.titleEl.setText("Nettoyer le coffre");
     for(const [nom,groupe] of [
-      ["À classer · notes à vider",this.files.vider],
+      ["À classer · notes de dossier à vider",this.files.vider],
       ["Sorties · dernière modification il y a plus de 168 h",this.files.retirer],
       ["Images sans lien après nettoyage",this.files.images]
     ]) {
@@ -140,7 +146,7 @@ class ConfirmationViderModal extends Modal {
       const liste=contentEl.createEl("ul",{cls:"outils-vider-liste"});
       for(const f of groupe) liste.createEl("li",{text:f.path});
     }
-    contentEl.createEl("p",{cls:"outils-vider-info",text:"Les notes de tri restent en place, leur contenu est effacé. Les archives et images listées vont dans la corbeille du coffre (.trash)."});
+    contentEl.createEl("p",{cls:"outils-vider-info",text:"Seules les notes de dossier sont vidées, les autres documents de À classer ne sont pas touchés. Les archives et images listées vont dans la corbeille du coffre (.trash)."});
     const actions = contentEl.createDiv({ cls: "modal-button-container" });
     const annuler = actions.createEl("button", { text: "Annuler" });
     annuler.addEventListener("click", () => this.close());
@@ -206,4 +212,4 @@ module.exports = class ViderAClasserPlugin extends Plugin {
     finally { this.enCours=false; }
   }
 };
-module.exports._test={preparer,appliquer,ancien,estDansAClasser,ConfirmationViderModal};
+module.exports._test={preparer,appliquer,ancien,estDansAClasser,estNoteDeDossier,ConfirmationViderModal};
