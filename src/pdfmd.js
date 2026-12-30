@@ -1000,8 +1000,8 @@ function casesACocher(canvas,width,height) {
   return cases.map(t=>({str:t.str,x:t.x/px,width:t.c/px,y:height-(t.y+t.r)/px}));
 }
 
-// Courriers de chirurgie du CH de Riom : bord droit de la colonne des praticiens (points), ou 0 sans colonne
-const COLONNE_RIOM = /^(?:Chirurgie|Urologie|Orthopédique|Viscérale|Gynécologie|Pneumologie|Rhumatologie|Ophtalmologie|Secrétariat|Cadre|Dr|Pr)\b/i;
+// Courriers et consultations du CH de Riom : bord droit de la colonne des praticiens (points), ou 0 sans colonne
+const COLONNE_RIOM = /^(?:Chirurgie|Urologie|Orthopédique|Viscérale|Gynécologie|Pneumologie|Rhumatologie|Ophtalmologie|Cardiologues?|Cardiologique|Cardiologie|Secrétariat|Cadre|Dr|Pr)\b/i;
 function colonneRiom(items,width,height) {
   const milieu=items.filter(t=>t.str?.trim() && t.transform[5]<height*0.8 && t.transform[5]>height*0.2);
   if(milieu.filter(t=>t.transform[4]<width*0.17 && COLONNE_RIOM.test(t.str.trim())).length<4) return 0;
@@ -1015,7 +1015,20 @@ function colonneRiom(items,width,height) {
   return (debut+mieux)/2;
 }
 const estCourrierRiom = lu => /Guy\s+Thomas/i.test(lu) &&
-  /LETTRE\s+DE\s+LIAISON|COMPTE[- ]RENDU\s+DE\s+CONSULTATION/i.test(lu) && /Chirurgie/i.test(lu);
+  /LETTRE\s+DE\s+LIAISON|COMPTE[- ]RENDU\s+DE\s+CONSULTATION/i.test(lu);
+
+// Prénom et date de naissance, lus dans l'en-tête ou le pied de page (« NOM Prénom - jj/mm/aaaa à VILLE »)
+function retirerIdentite(texte,pages) {
+  const brut=pages.map(p=>p.items.map(t=>t.str||"").join(" ")).join(" ").replace(/\s+/g," ");
+  const m=brut.match(/(\p{Lu}[\p{Lu}'’-]+) (\p{Lu}\p{Ll}[\p{L}'’-]*(?: \p{Lu}\p{Ll}[\p{L}'’-]*)*) ?(?:[-–]|,? ?née? le) ?(\d\d\/\d\d\/\d{4})/u);
+  if(!m) return texte;
+  const [,nom,prenom,naissance]=m.map(v=>v.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"));
+  const lettre="[\\p{L}\\p{N}]";
+  return texte
+    .replace(new RegExp("(?:(?<!"+lettre+")"+nom+"\\s+)?(?:(?<!"+lettre+")"+prenom+"\\s*)?(?:[-–]\\s*|,?\\s*née?\\s+le\\s+)?"+naissance+"(?:[ \\t]+à(?:[ \\t]+\\p{Lu}[\\p{Lu}'’-]+)+)?","gu"),"")
+    .replace(new RegExp("(?<!"+lettre+")("+nom+")\\s+"+prenom+"(?!"+lettre+")","gu"),"$1")
+    .replace(/\n{3,}/g,"\n\n").trim();
+}
 
 async function pageCourrierRiom(canvas,ocr,width,height,items) {
   const bord=colonneRiom(items,width,height);
@@ -1036,8 +1049,9 @@ async function pageCourrierRiom(canvas,ocr,width,height,items) {
   return mots;
 }
 
-function courrierChirurgieRiom(pages) {
-  if(!estCourrierRiom(pages[0]?.items.map(t=>t.str||"").join(" ")||"")) return null;
+function courrierRiom(pages) {
+  const lu=pages[0]?.items.map(t=>t.str||"").join(" ")||"";
+  if(!estCourrierRiom(lu)) return null;
   const propres=[];
   let titre="", date="", fini=false;
   for(const page of pages) {
@@ -1075,7 +1089,8 @@ function courrierChirurgieRiom(pages) {
   if(!titre) return null;
   const {markdown}=convertPagesToMarkdown(propres,{detectTables:false,detectHeadings:false,cleanHeadersFooters:false});
   if(markdown.length<80) return null;
-  const type=/LIAISON/i.test(titre) ? "Lettre de liaison de chirurgie" : "Consultation de chirurgie";
+  const service=/SERVICE\s+DE\s+CARDIOLOGIE/i.test(lu) ? " de cardiologie" : /Chirurgi/i.test(lu) ? " de chirurgie" : "";
+  const type=(/LIAISON/i.test(titre) ? "Lettre de liaison" : "Consultation")+service;
   const corps=markdown
     .replace(/^(Mode d['’]entrée(?:\s*\/\s*de sortie)?|Motif d['’]hospitalisation|Intervention|Synthèse médicale du séjour|Traitement de sortie|Suites à donner|Planification de soins|Volet médico-social|Liste des éléments remis au patient)\s*:[ \t]*/gim,"\n### $1\n\n");
   return ("# "+type+(date ? " du "+date : "")+"\n\n"+corps).replace(/\n{3,}/g,"\n\n").trim();
@@ -1965,7 +1980,7 @@ function formatSpecial(pages,md) {
     const contenu=md.replace(/^(?:(?:#{1,6}[ \t]+)?(?:\*\*)?(?:Pathologie[ \t]*:?|Service[ \t]*:[^\n]*|Patient[ \t]*:[^\n]*)(?:\*\*)?\s*\n)+/i,"");
     return formaterPathologie("Pathologie\n"+contenu);
   }
-  return courrierChirurgieRiom(pages) || consultationLocale(pages) || courrierMontpied(pages,md) || imagerieRiom(pages);
+  return courrierRiom(pages) || consultationLocale(pages) || courrierMontpied(pages,md) || imagerieRiom(pages);
 }
 
 function estFichePathologie(md) {
@@ -2323,6 +2338,7 @@ class PdfMdPlugin extends Plugin {
         } else {
           bodyMarkdown = nettoyerUrgences(nettoyerFhr(eff.effacer(markdown, termes).texte),pagesData);
         }
+        bodyMarkdown = retirerIdentite(bodyMarkdown,pagesData);
         if (!bodyMarkdown.trim()) {
           new Notice("Aucun contenu après nettoyage. PDF conservé.");
           return;
@@ -2487,6 +2503,7 @@ class PdfMdPlugin extends Plugin {
 }
 
 PdfMdPlugin._test = {
+  retirerIdentite,
   nettoyerFhr,
   nettoyerUrgences,
   formatSpecial,
