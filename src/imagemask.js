@@ -1,4 +1,4 @@
-const { Modal, Notice, Plugin, TFile } = require("obsidian");
+const { Modal, Notice, Plugin, TFile, setIcon } = require("obsidian");
 
 // Rogne et masque définitivement une image (PNG, JPEG, WebP) :
 // les carrés noirs et le rognage sont brûlés directement dans les pixels d'un canvas
@@ -7,6 +7,7 @@ const { Modal, Notice, Plugin, TFile } = require("obsidian");
 const EXTENSIONS_IMAGE = new Set(["png", "jpg", "jpeg", "webp"]);
 const CLS_MASK_BTN = "oh-img-mask-btn";
 const CLS_CROP_BTN = "oh-img-crop-btn";
+const CLS_ROT_BTN = "oh-img-rot-btn";
 
 function mimePour(ext) {
   const e = String(ext || "").toLowerCase();
@@ -124,6 +125,53 @@ async function rendreImageModifiee(decoded, mime, boxes, crop) {
   return { bytes, width: region.w, height: region.h };
 }
 
+// Quart de tour (sens : 1 à droite, -1 à gauche), sans perte tant que l'image n'est pas réencodée
+function tournerImage(decoded, sens) {
+  const canvas = document.createElement("canvas");
+  canvas.width = decoded.height;
+  canvas.height = decoded.width;
+  const ctx = canvas.getContext("2d");
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate((sens * Math.PI) / 2);
+  ctx.drawImage(decoded.source, -decoded.width / 2, -decoded.height / 2, decoded.width, decoded.height);
+  decoded.dispose();
+  return { source: canvas, width: canvas.width, height: canvas.height, dispose: () => { canvas.width = 0; } };
+}
+
+function tournerBoite([x1, y1, x2, y2], sens) {
+  return sens > 0 ? [1 - y2, x1, 1 - y1, x2] : [y1, 1 - x2, y2, 1 - x1];
+}
+
+async function ecrireImage(app, file, path, original, { bytes, width, height }, mime) {
+  // Relecture immédiate du blob réencodé pour vérifier son intégrité et ses dimensions
+  const check = await decoderImage(bytes, mime);
+  try {
+    if (check.width !== width || check.height !== height) throw new Error("Dimensions inattendues après réencodage");
+  } finally {
+    check.dispose();
+  }
+  const current = new Uint8Array(await app.vault.readBinary(file));
+  if (file.path !== path || !memeOctets(current, original)) throw new Error("Fichier modifié entre-temps. Rouvrez-le.");
+  await app.vault.modifyBinary(file, bytes.slice().buffer);
+  if (!memeOctets(new Uint8Array(await app.vault.readBinary(file)), bytes)) throw new Error("Écriture à vérifier sur disque");
+  // Rafraîchir les vues image ouvertes sur ce fichier
+  app.workspace.iterateAllLeaves((l) => {
+    if (l.view && l.view.getViewType?.() === "image" && l.view.file?.path === path) l.rebuildView?.();
+  });
+}
+
+async function tournerFichier(app, file, sens) {
+  const path = file.path;
+  const mime = mimePour(file.extension);
+  const original = new Uint8Array(await app.vault.readBinary(file));
+  const decoded = tournerImage(await decoderImage(original, mime), sens);
+  try {
+    await ecrireImage(app, file, path, original, await rendreImageModifiee(decoded, mime, [], null), mime);
+  } finally {
+    decoded.dispose();
+  }
+}
+
 class ImageMaskEditor extends Modal {
   constructor(app, file, leaf, initialMode = "mask") {
     super(app);
@@ -132,6 +180,7 @@ class ImageMaskEditor extends Modal {
     this.mode = initialMode === "crop" ? "crop" : "mask";
     this.boxes = [];
     this.crop = null;
+    this.quarts = 0;
     this.saving = false;
     this.closed = false;
   }
@@ -222,6 +271,21 @@ class ImageMaskEditor extends Modal {
       cropOverlay.style.display = "none";
       update();
     });
+    const tourner = (sens, icone, label) => {
+      const b = btn("", () => {
+        if (this.saving || !this.decoded) return;
+        this.decoded = tournerImage(this.decoded, sens);
+        this.boxes = this.boxes.map((box) => tournerBoite(box, sens));
+        if (this.crop) this.crop = tournerBoite(this.crop, sens);
+        this.quarts = (this.quarts + sens + 4) % 4;
+        this.buildUi();
+      });
+      setIcon(b, icone);
+      b.title = label;
+      b.setAttribute("aria-label", label);
+    };
+    tourner(-1, "rotate-ccw", "Tourner à gauche");
+    tourner(1, "rotate-cw", "Tourner à droite");
     const saveBtn = btn("Enregistrer", () => this.save());
     saveBtn.classList.add("mod-cta");
 
@@ -248,7 +312,7 @@ class ImageMaskEditor extends Modal {
     const update = () => {
       undoBtn.disabled = this.saving || !this.boxes.length;
       resetCropBtn.disabled = this.saving || !this.crop;
-      saveBtn.disabled = this.saving || (!this.boxes.length && !this.crop);
+      saveBtn.disabled = this.saving || (!this.boxes.length && !this.crop && !this.quarts);
       updateStatus();
     };
 
@@ -350,59 +414,27 @@ class ImageMaskEditor extends Modal {
       update();
     };
 
+    // Carrés et cadre déjà tracés, remis en place après une rotation
+    for (const box of this.boxes) {
+      const mask = stage.createDiv({ cls: "oh-img-black" });
+      placeRect(mask, box);
+      maskEls.push(mask);
+    }
+    if (this.crop) placeRect(cropOverlay, this.crop);
     setMode(this.mode);
     update();
   }
 
   async save() {
-    if (this.saving || (!this.boxes.length && !this.crop) || !this.decoded) return;
+    if (this.saving || (!this.boxes.length && !this.crop && !this.quarts) || !this.decoded) return;
     this.saving = true;
     this.bar.empty();
     this.status.textContent = "Application définitive et réencodage…";
 
     try {
-      const { bytes, width, height } = await rendreImageModifiee(
-        this.decoded,
-        this.mime,
-        this.boxes,
-        this.crop
-      );
-
-      // Relecture immédiate du blob réencodé pour vérifier son intégrité et ses dimensions
-      const check = await decoderImage(bytes, this.mime);
-      try {
-        if (check.width !== width || check.height !== height) {
-          throw new Error("Dimensions inattendues après réencodage");
-        }
-      } finally {
-        check.dispose();
-      }
-
-      const vault = this.app.vault;
-      const current = new Uint8Array(await vault.readBinary(this.file));
+      const rendu = await rendreImageModifiee(this.decoded, this.mime, this.boxes, this.crop);
       if (this.closed) return;
-      if (this.file.path !== this.path || !memeOctets(current, this.original)) {
-        throw new Error("Fichier modifié entre-temps. Rouvrez-le.");
-      }
-
-      await vault.modifyBinary(this.file, bytes.buffer);
-      const written = new Uint8Array(await vault.readBinary(this.file));
-      if (!memeOctets(written, bytes)) {
-        throw new Error("Écriture à vérifier sur disque");
-      }
-
-      // Rafraîchir les vues image ouvertes sur ce fichier
-      this.app.workspace.iterateAllLeaves((l) => {
-        if (l.view && l.view.getViewType?.() === "image" && l.view.file?.path === this.path) {
-          l.rebuildView?.();
-        }
-      });
-
-      const details = [
-        this.boxes.length ? `${this.boxes.length} carré(s) noir(s)` : "",
-        this.crop ? `rognée ${width}×${height} px` : "",
-      ].filter(Boolean).join(", ");
-      new Notice(`Image enregistrée définitivement (${details})`, 4000);
+      await ecrireImage(this.app, this.file, this.path, this.original, rendu, this.mime);
       this.close();
     } catch (err) {
       this.saving = false;
@@ -433,6 +465,9 @@ class ImageMaskPlugin extends Plugin {
             .setIcon("crop")
             .onClick(() => new ImageMaskEditor(this.app, file, null, "crop").open());
         });
+        for (const [sens, icone, titre] of [[-1, "rotate-ccw", "Tourner à gauche"], [1, "rotate-cw", "Tourner à droite"]]) {
+          menu.addItem((item) => item.setTitle(titre).setIcon(icone).onClick(() => this.tourner(file, sens)));
+        }
         menu.addItem((item) => {
           item
             .setTitle("Masquer définitivement")
@@ -450,7 +485,15 @@ class ImageMaskPlugin extends Plugin {
   }
 
   onunload() {
-    document.querySelectorAll(`.${CLS_MASK_BTN}, .${CLS_CROP_BTN}`).forEach((el) => el.remove());
+    document.querySelectorAll(`.${CLS_MASK_BTN}, .${CLS_CROP_BTN}, .${CLS_ROT_BTN}`).forEach((el) => el.remove());
+  }
+
+  // Un clic après l'autre : chaque rotation attend la fin de la précédente
+  tourner(file, sens) {
+    this.rotation = (this.rotation || Promise.resolve())
+      .then(() => tournerFichier(this.app, file, sens))
+      .catch((err) => new Notice("Rotation impossible : " + (err?.message || err), 6000));
+    return this.rotation;
   }
 
   getActiveImageLeaf() {
@@ -484,6 +527,21 @@ class ImageMaskPlugin extends Plugin {
 
     const actionsEl = container.querySelector(".view-header .view-actions");
     if (!actionsEl) return;
+
+    if (!actionsEl.querySelector("." + CLS_ROT_BTN)) {
+      for (const [sens, icone, label] of [[1, "rotate-cw", "Tourner l'image à droite"], [-1, "rotate-ccw", "Tourner l'image à gauche"]]) {
+        const b = document.createElement("a");
+        b.className = `clickable-icon view-action ${CLS_ROT_BTN}`;
+        setIcon(b, icone);
+        b.title = label;
+        b.setAttribute("aria-label", label);
+        b.onclick = (e) => {
+          e.stopPropagation();
+          this.tourner(leaf.view.file, sens);
+        };
+        actionsEl.prepend(b);
+      }
+    }
 
     if (!actionsEl.querySelector("." + CLS_MASK_BTN)) {
       const maskBtn = document.createElement("a");
@@ -520,6 +578,10 @@ ImageMaskPlugin._test = {
   rectPixels,
   decoderImage,
   rendreImageModifiee,
+  tournerImage,
+  tournerBoite,
+  tournerFichier,
+  ImageMaskEditor,
 };
 
 module.exports = ImageMaskPlugin;

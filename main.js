@@ -7841,6 +7841,7 @@ async function casesConstantes(canvas,traits,words,ocr,width,height) {
 function uniformiserLignes(items) {
   const lignes=new Map();
   for(const t of items) lignes.set(t.ligne,[...(lignes.get(t.ligne)||[]),t]);
+  const puces=[...lignes].filter(([,l])=>l.every(t=>/^[-–—•]$/.test(t.str)));
   for(const ligne of lignes.values()) {
     const ys=ligne.map(t=>t.transform[5]).sort((a,b)=>a-b), y=ys[Math.floor(ys.length/2)];
     ligne.forEach((t,i)=>{
@@ -7850,6 +7851,12 @@ function uniformiserLignes(items) {
       if(t.str==="O" && ligne[i-1]?.str.endsWith(":")) t.str="0";
       if(!i) t.str=t.str.replace(/^TIT(?=:?$)/,"TTT");
     });
+  }
+  // Un tiret isolé, plus haut que sa ligne, rejoint le texte à sa droite
+  for(const [cle,l] of puces) for(const t of l) {
+    const voisin=items.filter(u=>u.ligne!==cle && !/^[-–—•]$/.test(u.str) && u.transform[4]>t.transform[4] && Math.abs(u.transform[5]-t.transform[5])<8)
+      .sort((a,b)=>Math.abs(a.transform[5]-t.transform[5])-Math.abs(b.transform[5]-t.transform[5]))[0];
+    if(voisin) t.transform=[11,0,0,11,t.transform[4],voisin.transform[5]];
   }
 }
 
@@ -7899,16 +7906,83 @@ function colonneRiom(items,width,height) {
 const estCourrierRiom = lu => /Guy\s+Thomas/i.test(lu) &&
   /LETTRE\s+DE\s+LIAISON|COMPTE[- ]RENDU\s+DE\s+CONSULTATION/i.test(lu);
 
+// Consultations du CHU Gabriel Montpied (cardiologie) : colonne à gauche d'un trait vertical, numéros en pied de page
+const estCourrierChu = lu => /Montpied/i.test(lu) && /CARDIOLOGIE/i.test(lu) &&
+  /(?:COMPTE[- ]RENDU|CR)\s+DE\s+CONSULTATION|vu\s+en\s+consultation/i.test(lu) && !/COMPTE[- ]RENDU\s+D['’]\s*HOSPITALISATION/i.test(lu);
+
+async function pageCourrierChu(canvas,ocr,width,height) {
+  const {verticaux}=effacerTraits(canvas), w=canvas.width, h=canvas.height;
+  const trait=verticaux.filter(t=>t.pos>w*0.2 && t.pos<w*0.33 && t.a-t.de>h*0.4).map(t=>t.pos);
+  if(trait.length) {
+    const ctx=canvas.getContext("2d");
+    ctx.setTransform(1,0,0,1,0,0);
+    ctx.fillStyle="white";
+    ctx.fillRect(0,0,Math.max(...trait)+3,h);
+  }
+  const mots=await ocr.words(canvas,width,height);
+  uniformiserLignes(mots);
+  for(const t of mots) t.ocr=true;
+  return mots;
+}
+
+// Exposants et unités que l'OCR déforme toujours de la même façon
+function unitesOcr(s) {
+  return s.replace(/\b1\s?#\S{0,3}(?=\s)/g,"1re").replace(/\b2\s?[eêé]+m?[°e*]+(?=\s)/g,"2e")
+    .replace(/mol\/{1,2}[l|I1](?![\p{L}\d])/gu,"mol/l").replace(/(\d\s?)m\/\/(?=m)/g,"$1ml/").replace(/ml\/\//g,"ml/")
+    .replace(/(\d\s?)I(?=\/min)/g,"$1l").replace(/(?<!\p{L})(pg|mg|g)\/(d?)[I1|](?![\p{L}\d])/gu,"$1/$2l").replace(/U\/mil\b/g,"U/ml")
+    .replace(/((?<!\p{L})c?m)[°?](?=[\s,.;)]|$)/gu,"$1²").replace(/(^|[.!?] )II (?=\p{Ll})/gu,"$1Il ").replace(/\bMonsieu\.? /g,"Monsieur ").replace(/\bII!/g,"III").replace(/\bETT!\s*/g,"ETT : ");
+}
+
+function courrierChu(pages) {
+  const lu=pages[0]?.items.map(t=>t.str||"").join(" ")||"";
+  if(!pages[0]?.chu && !estCourrierChu(lu)) return null;
+  const propres=[];
+  let commence=false, date="", salut=false, signe=false;
+  for(const [i,page] of pages.entries()) {
+    const bord=colonneRiom(page.items,595,842), items=[];
+    for(const {y,s:brut,parts} of lignesFormulaire(page,x=>x>=bord)) {
+      let s=page.items[0]?.ocr ? unitesOcr(brut) : brut;
+      if(i>0 && y>785) continue; // nom et IPP répétés en haut de page
+      if(/^[|IL1]?\.?\s?P\.?\s?P\.?\s*:?\s*\d+$/i.test(s) || /^\d{1,2}$/.test(s)) continue;
+      if(!commence) {
+        const d=s.match(/^Clermont-Ferrand,?\s+le\s+(.+)$/i);
+        if(d) date=d[1].trim();
+        if(!/^(?:(?:Mon\s+|Ma\s+)?Ch(?:er|ère)s?\b|J['’]ai\s+(?:vu|reçu)\b)/i.test(s)) continue;
+        commence=true;
+      }
+      if(/Site\s+Gabriel\s+Montpied|Hospitalisation\s+Hospitalisation|T[ée]l[ée]cardiologie|cardio-ambu-prog/i.test(s)) break;
+      s=s.replace(/^[;:|.,'‘’“”]+\s+/,"").replace(/^J\s*ai\b/,"J’ai");
+      if(!/[\p{L}\p{N}]/u.test(s)) continue;
+      // Après la signature, l'OCR ne lit plus que le paraphe
+      if(signe && !/^Document validé/i.test(s)) continue;
+      if(/^(?:Bien\s+)?(?:confraternellement|amicalement|cordialement)|^Bien\s+à\s+(?:toi|vous)/i.test(s)) salut=true;
+      else if(salut && /^(?:Dr|Docteur|Pr|Professeur)\b/i.test(s)) signe=true;
+      items.push({str:s,width:Math.max(...parts.map(p=>p.end))-parts[0].x,height:11,transform:[11,0,0,11,parts[0].x,y]});
+    }
+    propres.push({items,styles:{}});
+  }
+  if(!commence) return null;
+  const {markdown}=convertPagesToMarkdown(propres,{detectTables:false,detectHeadings:false,cleanHeadersFooters:false});
+  if(markdown.length<80) return null;
+  const vu=markdown.match(/en\s+consultation\s+le\s+(\d\d\/\d\d\/\d{4})/i)?.[1] || date;
+  const corps=markdown.replace(/,?\s*\bnée?(?:\s+le)?\s*,?\s+(?=pour\b)/gi,", ") // date masquée
+    .replace(/^(Sur le plan (?:extra)?cardiaque|Au total)\s*[:,.]\s*$/gim,"\n### $1\n");
+  return ("# Consultation de cardiologie du CHU"+(vu ? " du "+vu : "")+"\n\n"+corps).replace(/\n{3,}/g,"\n\n").trim();
+}
+
 // Prénom et date de naissance, lus dans l'en-tête ou le pied de page (« NOM Prénom - jj/mm/aaaa à VILLE »)
 function retirerIdentite(texte,pages) {
   const brut=pages.map(p=>p.items.map(t=>t.str||"").join(" ")).join(" ").replace(/\s+/g," ");
   const m=brut.match(/(\p{Lu}[\p{Lu}'’-]+) (\p{Lu}\p{Ll}[\p{L}'’-]*(?: \p{Lu}\p{Ll}[\p{L}'’-]*)*) ?(?:[-–]|,? ?née? le) ?(\d\d\/\d\d\/\d{4})/u);
-  if(!m) return texte;
-  const [,nom,prenom,naissance]=m.map(v=>v.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"));
+  // « Monsieur Prénom NOM, né le … »
+  const c=m ? null : brut.match(/\b(?:Monsieur|Madame|Mme|M\.|Mr) (\p{Lu}[\p{L}'’-]*) (\p{Lu}[\p{Lu}'’-]+) ?,? ?née? le (\d{1,2}\/\d\d\/\d{4}|\d{1,2}(?:er)? \p{Ll}+ \d{4})/u);
+  if(!m && !c) return texte;
+  const [,nom,prenom,naissance]=(m || ["",c[2],c[1],c[3]]).map(v=>v.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"));
   const lettre="[\\p{L}\\p{N}]";
   return texte
     .replace(new RegExp("(?:(?<!"+lettre+")"+nom+"\\s+)?(?:(?<!"+lettre+")"+prenom+"\\s*)?(?:[-–]\\s*|,?\\s*née?\\s+le\\s+)?"+naissance+"(?:[ \\t]+à(?:[ \\t]+\\p{Lu}[\\p{Lu}'’-]+)+)?","gu"),"")
     .replace(new RegExp("(?<!"+lettre+")("+nom+")\\s+"+prenom+"(?!"+lettre+")","gu"),"$1")
+    .replace(new RegExp("(?<!"+lettre+")"+prenom+"\\s+("+nom+")(?!"+lettre+")","gu"),"$1")
     .replace(/\n{3,}/g,"\n\n").trim();
 }
 
@@ -7996,7 +8070,7 @@ async function pageUrgences(canvas,ocr,width,height) {
 
 async function readPdfPages(pdfDoc) {
   const pages = [], ocr = new LocalOcr();
-  let notice, urgences = false, courrier = false;
+  let notice, urgences = false, courrier = false, chu = false;
   try {
     for(let i=1;i<=pdfDoc.numPages;i++) {
       const page = await pdfDoc.getPage(i);
@@ -8020,8 +8094,10 @@ async function readPdfPages(pdfDoc) {
       if(urgences) items = await pageUrgences(canvas,ocr,width,height);
       if(i===1 && estCourrierRiom(lu)) courrier = true;
       if(courrier) items = await pageCourrierRiom(canvas,ocr,width,height,items);
+      if(i===1 && !courrier && !urgences && estCourrierChu(lu)) chu = true;
+      if(chu) items = await pageCourrierChu(canvas,ocr,width,height);
       const colonne = re=>items.filter(t=>t.transform[4]<width*0.3 && re.test(t.str)).length>=3;
-      const modele = urgences || courrier ? null :
+      const modele = urgences || courrier || chu ? null :
         /JEAN\s+PERRIN/i.test(lu) && colonne(/^(?:DEPARTEMENT|IMAGERIE|MEDECINE|NUCLEAIRE|RADIOLOGIE|SENOLOGIE|Responsable|Cadre)$/i) ? ["jeanPerrin",0.32] :
         /Gabriel\s+Montpied/i.test(lu) && /RADIOLOGIE/i.test(lu) && colonne(/^(?:Responsable|Radiologues,?|Chefs?|Médecins|Anesthésistes-Réanimateurs,?|Cadres?)$/i) ? ["montpied",0.24] : null;
       if(modele) {
@@ -8033,7 +8109,7 @@ async function readPdfPages(pdfDoc) {
         for(const t of items) t[modele[0]] = true;
       }
       canvas.width = 0;
-      pages.push(items.length ? {items,styles:{}} : text);
+      pages.push(items.length ? {items,styles:{},chu} : text);
     }
     return pages;
   } finally { ocr.stop(); notice?.hide(); }
@@ -8176,12 +8252,14 @@ class MaskEditor extends Modal {
     if (!this.states.some(s=>s.boxes.length) || this.saving) return;
     this.saving = true;
     this.occupes?.add(this.path);
-    const debut = Date.now(), avancement = new Notice("Masquage en arrière-plan…",0);
+    this.barre = this.creerBarre?.();
+    const avancement = this.barre; // en bas, les bulles cachent les boutons
+    avancement?.setText("Masquage en arrière-plan…");
     this.close(); // la suite se fait en arrière-plan
     try {
       // Pas d'OCR ici : trop long, la FHR relit elle-même les pages sans texte
       const data = await flattenedPdf(this.states.length,i=>{
-        avancement.setMessage("Masquage en arrière-plan · "+this.file.name+" · page "+(i+1)+" / "+this.states.length);
+        avancement?.setText("Masquage en arrière-plan · "+this.file.name+" · page "+(i+1)+" / "+this.states.length);
         return this.render(i);
       });
       const check = this.lib.getDocument({data:new Uint8Array(data.slice(0)),stopAtErrors:true});
@@ -8196,13 +8274,13 @@ class MaskEditor extends Modal {
       if(this.file.path!==this.path || !same(current,this.original)) throw Error("Fichier modifié entre-temps. Rouvrez-le.");
       await vault.modifyBinary(this.file,data);
       if(!same(new Uint8Array(await vault.readBinary(this.file)),new Uint8Array(data))) throw Error("Écriture à vérifier sur disque");
-      new Notice("PDF masqué"+" · "+this.file.name+" · "+Math.round((Date.now()-debut)/1000)+" s",8000);
     } catch(e) {
       new Notice("PDF non masqué, fichier inchangé · "+this.file.name+" : "+e.message,0);
     } finally {
       this.saving = false;
       this.occupes?.delete(this.path);
-      avancement.hide();
+      avancement?.remove();
+      this.barre = null;
       this.task?.destroy();
       this.fini?.();
     }
@@ -8862,7 +8940,7 @@ function formatSpecial(pages,md) {
     const contenu=md.replace(/^(?:(?:#{1,6}[ \t]+)?(?:\*\*)?(?:Pathologie[ \t]*:?|Service[ \t]*:[^\n]*|Patient[ \t]*:[^\n]*)(?:\*\*)?\s*\n)+/i,"");
     return formaterPathologie("Pathologie\n"+contenu);
   }
-  return courrierRiom(pages) || consultationLocale(pages) || courrierMontpied(pages,md) || imagerieRiom(pages);
+  return courrierRiom(pages) || courrierChu(pages) || consultationLocale(pages) || courrierMontpied(pages,md) || imagerieRiom(pages);
 }
 
 function estFichePathologie(md) {
@@ -8955,6 +9033,7 @@ class PdfMdPlugin extends Plugin {
     const editor = new MaskEditor(this.app);
     editor.occupes = this.convertingPaths;
     editor.fini = () => this.rotationsEnAttente(file);
+    editor.creerBarre = () => { try { return this.addStatusBarItem(); } catch { return null; } };
     editor.file = file;
     editor.index = this.pageIndex(leaf);
     editor.open();
@@ -8997,7 +9076,6 @@ class PdfMdPlugin extends Plugin {
       if(file.path!==path || !same(original,current)) throw Error("PDF modifié entre-temps");
       await vault.modifyBinary(file,bytes.slice().buffer);
       if(!same(bytes,new Uint8Array(await vault.readBinary(file)))) throw Error("Écriture à vérifier");
-      new Notice("Rotation enregistrée · Page "+(index+1));
     } catch(e) { new Notice("Rotation — "+e.message); }
     finally { this.convertingPaths.delete(path); }
     await this.rotationsEnAttente(file);
@@ -10693,7 +10771,7 @@ module.exports = CyberLabPlugin;
 // ===== Images : rognage et masquage définitif par carrés noirs (réencodage sans métadonnées) (src/imagemask.js) =====
 const module_imagemask = (function () {
   const module = { exports: {} };
-const { Modal, Notice, Plugin, TFile } = require("obsidian");
+const { Modal, Notice, Plugin, TFile, setIcon } = require("obsidian");
 
 // Rogne et masque définitivement une image (PNG, JPEG, WebP) :
 // les carrés noirs et le rognage sont brûlés directement dans les pixels d'un canvas
@@ -10702,6 +10780,7 @@ const { Modal, Notice, Plugin, TFile } = require("obsidian");
 const EXTENSIONS_IMAGE = new Set(["png", "jpg", "jpeg", "webp"]);
 const CLS_MASK_BTN = "oh-img-mask-btn";
 const CLS_CROP_BTN = "oh-img-crop-btn";
+const CLS_ROT_BTN = "oh-img-rot-btn";
 
 function mimePour(ext) {
   const e = String(ext || "").toLowerCase();
@@ -10819,6 +10898,53 @@ async function rendreImageModifiee(decoded, mime, boxes, crop) {
   return { bytes, width: region.w, height: region.h };
 }
 
+// Quart de tour (sens : 1 à droite, -1 à gauche), sans perte tant que l'image n'est pas réencodée
+function tournerImage(decoded, sens) {
+  const canvas = document.createElement("canvas");
+  canvas.width = decoded.height;
+  canvas.height = decoded.width;
+  const ctx = canvas.getContext("2d");
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate((sens * Math.PI) / 2);
+  ctx.drawImage(decoded.source, -decoded.width / 2, -decoded.height / 2, decoded.width, decoded.height);
+  decoded.dispose();
+  return { source: canvas, width: canvas.width, height: canvas.height, dispose: () => { canvas.width = 0; } };
+}
+
+function tournerBoite([x1, y1, x2, y2], sens) {
+  return sens > 0 ? [1 - y2, x1, 1 - y1, x2] : [y1, 1 - x2, y2, 1 - x1];
+}
+
+async function ecrireImage(app, file, path, original, { bytes, width, height }, mime) {
+  // Relecture immédiate du blob réencodé pour vérifier son intégrité et ses dimensions
+  const check = await decoderImage(bytes, mime);
+  try {
+    if (check.width !== width || check.height !== height) throw new Error("Dimensions inattendues après réencodage");
+  } finally {
+    check.dispose();
+  }
+  const current = new Uint8Array(await app.vault.readBinary(file));
+  if (file.path !== path || !memeOctets(current, original)) throw new Error("Fichier modifié entre-temps. Rouvrez-le.");
+  await app.vault.modifyBinary(file, bytes.slice().buffer);
+  if (!memeOctets(new Uint8Array(await app.vault.readBinary(file)), bytes)) throw new Error("Écriture à vérifier sur disque");
+  // Rafraîchir les vues image ouvertes sur ce fichier
+  app.workspace.iterateAllLeaves((l) => {
+    if (l.view && l.view.getViewType?.() === "image" && l.view.file?.path === path) l.rebuildView?.();
+  });
+}
+
+async function tournerFichier(app, file, sens) {
+  const path = file.path;
+  const mime = mimePour(file.extension);
+  const original = new Uint8Array(await app.vault.readBinary(file));
+  const decoded = tournerImage(await decoderImage(original, mime), sens);
+  try {
+    await ecrireImage(app, file, path, original, await rendreImageModifiee(decoded, mime, [], null), mime);
+  } finally {
+    decoded.dispose();
+  }
+}
+
 class ImageMaskEditor extends Modal {
   constructor(app, file, leaf, initialMode = "mask") {
     super(app);
@@ -10827,6 +10953,7 @@ class ImageMaskEditor extends Modal {
     this.mode = initialMode === "crop" ? "crop" : "mask";
     this.boxes = [];
     this.crop = null;
+    this.quarts = 0;
     this.saving = false;
     this.closed = false;
   }
@@ -10917,6 +11044,21 @@ class ImageMaskEditor extends Modal {
       cropOverlay.style.display = "none";
       update();
     });
+    const tourner = (sens, icone, label) => {
+      const b = btn("", () => {
+        if (this.saving || !this.decoded) return;
+        this.decoded = tournerImage(this.decoded, sens);
+        this.boxes = this.boxes.map((box) => tournerBoite(box, sens));
+        if (this.crop) this.crop = tournerBoite(this.crop, sens);
+        this.quarts = (this.quarts + sens + 4) % 4;
+        this.buildUi();
+      });
+      setIcon(b, icone);
+      b.title = label;
+      b.setAttribute("aria-label", label);
+    };
+    tourner(-1, "rotate-ccw", "Tourner à gauche");
+    tourner(1, "rotate-cw", "Tourner à droite");
     const saveBtn = btn("Enregistrer", () => this.save());
     saveBtn.classList.add("mod-cta");
 
@@ -10943,7 +11085,7 @@ class ImageMaskEditor extends Modal {
     const update = () => {
       undoBtn.disabled = this.saving || !this.boxes.length;
       resetCropBtn.disabled = this.saving || !this.crop;
-      saveBtn.disabled = this.saving || (!this.boxes.length && !this.crop);
+      saveBtn.disabled = this.saving || (!this.boxes.length && !this.crop && !this.quarts);
       updateStatus();
     };
 
@@ -11045,59 +11187,27 @@ class ImageMaskEditor extends Modal {
       update();
     };
 
+    // Carrés et cadre déjà tracés, remis en place après une rotation
+    for (const box of this.boxes) {
+      const mask = stage.createDiv({ cls: "oh-img-black" });
+      placeRect(mask, box);
+      maskEls.push(mask);
+    }
+    if (this.crop) placeRect(cropOverlay, this.crop);
     setMode(this.mode);
     update();
   }
 
   async save() {
-    if (this.saving || (!this.boxes.length && !this.crop) || !this.decoded) return;
+    if (this.saving || (!this.boxes.length && !this.crop && !this.quarts) || !this.decoded) return;
     this.saving = true;
     this.bar.empty();
     this.status.textContent = "Application définitive et réencodage…";
 
     try {
-      const { bytes, width, height } = await rendreImageModifiee(
-        this.decoded,
-        this.mime,
-        this.boxes,
-        this.crop
-      );
-
-      // Relecture immédiate du blob réencodé pour vérifier son intégrité et ses dimensions
-      const check = await decoderImage(bytes, this.mime);
-      try {
-        if (check.width !== width || check.height !== height) {
-          throw new Error("Dimensions inattendues après réencodage");
-        }
-      } finally {
-        check.dispose();
-      }
-
-      const vault = this.app.vault;
-      const current = new Uint8Array(await vault.readBinary(this.file));
+      const rendu = await rendreImageModifiee(this.decoded, this.mime, this.boxes, this.crop);
       if (this.closed) return;
-      if (this.file.path !== this.path || !memeOctets(current, this.original)) {
-        throw new Error("Fichier modifié entre-temps. Rouvrez-le.");
-      }
-
-      await vault.modifyBinary(this.file, bytes.buffer);
-      const written = new Uint8Array(await vault.readBinary(this.file));
-      if (!memeOctets(written, bytes)) {
-        throw new Error("Écriture à vérifier sur disque");
-      }
-
-      // Rafraîchir les vues image ouvertes sur ce fichier
-      this.app.workspace.iterateAllLeaves((l) => {
-        if (l.view && l.view.getViewType?.() === "image" && l.view.file?.path === this.path) {
-          l.rebuildView?.();
-        }
-      });
-
-      const details = [
-        this.boxes.length ? `${this.boxes.length} carré(s) noir(s)` : "",
-        this.crop ? `rognée ${width}×${height} px` : "",
-      ].filter(Boolean).join(", ");
-      new Notice(`Image enregistrée définitivement (${details})`, 4000);
+      await ecrireImage(this.app, this.file, this.path, this.original, rendu, this.mime);
       this.close();
     } catch (err) {
       this.saving = false;
@@ -11128,6 +11238,9 @@ class ImageMaskPlugin extends Plugin {
             .setIcon("crop")
             .onClick(() => new ImageMaskEditor(this.app, file, null, "crop").open());
         });
+        for (const [sens, icone, titre] of [[-1, "rotate-ccw", "Tourner à gauche"], [1, "rotate-cw", "Tourner à droite"]]) {
+          menu.addItem((item) => item.setTitle(titre).setIcon(icone).onClick(() => this.tourner(file, sens)));
+        }
         menu.addItem((item) => {
           item
             .setTitle("Masquer définitivement")
@@ -11145,7 +11258,15 @@ class ImageMaskPlugin extends Plugin {
   }
 
   onunload() {
-    document.querySelectorAll(`.${CLS_MASK_BTN}, .${CLS_CROP_BTN}`).forEach((el) => el.remove());
+    document.querySelectorAll(`.${CLS_MASK_BTN}, .${CLS_CROP_BTN}, .${CLS_ROT_BTN}`).forEach((el) => el.remove());
+  }
+
+  // Un clic après l'autre : chaque rotation attend la fin de la précédente
+  tourner(file, sens) {
+    this.rotation = (this.rotation || Promise.resolve())
+      .then(() => tournerFichier(this.app, file, sens))
+      .catch((err) => new Notice("Rotation impossible : " + (err?.message || err), 6000));
+    return this.rotation;
   }
 
   getActiveImageLeaf() {
@@ -11179,6 +11300,21 @@ class ImageMaskPlugin extends Plugin {
 
     const actionsEl = container.querySelector(".view-header .view-actions");
     if (!actionsEl) return;
+
+    if (!actionsEl.querySelector("." + CLS_ROT_BTN)) {
+      for (const [sens, icone, label] of [[1, "rotate-cw", "Tourner l'image à droite"], [-1, "rotate-ccw", "Tourner l'image à gauche"]]) {
+        const b = document.createElement("a");
+        b.className = `clickable-icon view-action ${CLS_ROT_BTN}`;
+        setIcon(b, icone);
+        b.title = label;
+        b.setAttribute("aria-label", label);
+        b.onclick = (e) => {
+          e.stopPropagation();
+          this.tourner(leaf.view.file, sens);
+        };
+        actionsEl.prepend(b);
+      }
+    }
 
     if (!actionsEl.querySelector("." + CLS_MASK_BTN)) {
       const maskBtn = document.createElement("a");
@@ -11215,6 +11351,10 @@ ImageMaskPlugin._test = {
   rectPixels,
   decoderImage,
   rendreImageModifiee,
+  tournerImage,
+  tournerBoite,
+  tournerFichier,
+  ImageMaskEditor,
 };
 
 module.exports = ImageMaskPlugin;
