@@ -955,13 +955,10 @@ async function casesConstantes(canvas,traits,words,ocr,width,height) {
   return {items,haut:height-ys[0]/px,bas:height-ys.at(-1)/px};
 }
 
-async function pageUrgences(canvas,ocr,width,height) {
-  const traits=effacerTraits(canvas);
-  let items=await ocr.words(canvas,width,height);
-  // Une seule taille et une seule hauteur par ligne, sinon chaque mot plus grand devient un titre
+// Une seule taille et une seule hauteur par ligne, sinon chaque mot plus grand devient un titre
+function uniformiserLignes(items) {
   const lignes=new Map();
   for(const t of items) lignes.set(t.ligne,[...(lignes.get(t.ligne)||[]),t]);
-  const constantes=await casesConstantes(canvas,traits,items,ocr,width,height);
   for(const ligne of lignes.values()) {
     const ys=ligne.map(t=>t.transform[5]).sort((a,b)=>a-b), y=ys[Math.floor(ys.length/2)];
     ligne.forEach((t,i)=>{
@@ -972,6 +969,123 @@ async function pageUrgences(canvas,ocr,width,height) {
       if(!i) t.str=t.str.replace(/^TIT(?=:?$)/,"TTT");
     });
   }
+}
+
+// Cases à cocher d'une page image : effacées avant l'OCR, qui confond cochée et vide, et rendues en ☒ ou ☐
+function casesACocher(canvas,width,height) {
+  const w=canvas.width, h=canvas.height, ctx=canvas.getContext("2d"), px=w/width;
+  const img=ctx.getImageData(0,0,w,h), d=img.data;
+  const noir=(x,y)=>x>=0 && y>=0 && x<w && y<h && d[(y*w+x)*4]+d[(y*w+x)*4+1]+d[(y*w+x)*4+2]<480;
+  const min=Math.round(px*6.5), max=Math.round(px*12), cases=[];
+  const plein=(n,test)=>{ let k=0; for(let i=0;i<n;i++) if(test(i)) k++; return k>=n*0.93; };
+  for(let y=0;y<h-min;y++) for(let x=0;x<w-min;x++) {
+    if(!noir(x,y) || noir(x-1,y)) continue;
+    let c=0;
+    while(c<=max && noir(x+c,y)) c++;
+    if(c<min || c>max) continue;
+    let r=0;
+    while(r<=max && noir(x,y+r)) r++;
+    if(r<min || r>max || Math.abs(r-c)>px*1.5) continue;
+    if(!plein(c,i=>noir(x+i,y+r-1)) || !plein(r,i=>noir(x+c-1,y+i))) continue;
+    const m=Math.round(c*0.25);
+    let encre=0, total=0;
+    for(let v=y+m;v<y+r-m;v++) for(let u=x+m;u<x+c-m;u++) { total++; if(noir(u,v)) encre++; }
+    cases.push({str:encre/total>0.12 ? "☒" : "☐",x,y,c,r});
+    for(let v=y-1;v<=y+r;v++) for(let u=x-1;u<=x+c;u++) {
+      const k=(v*w+u)*4;
+      if(k>=0 && k<d.length) d[k]=d[k+1]=d[k+2]=255;
+    }
+  }
+  ctx.putImageData(img,0,0);
+  return cases.map(t=>({str:t.str,x:t.x/px,width:t.c/px,y:height-(t.y+t.r)/px}));
+}
+
+// Courriers de chirurgie du CH de Riom : bord droit de la colonne des praticiens (points), ou 0 sans colonne
+const COLONNE_RIOM = /^(?:Chirurgie|Urologie|Orthopédique|Viscérale|Gynécologie|Pneumologie|Rhumatologie|Ophtalmologie|Secrétariat|Cadre|Dr|Pr)\b/i;
+function colonneRiom(items,width,height) {
+  const milieu=items.filter(t=>t.str?.trim() && t.transform[5]<height*0.8 && t.transform[5]>height*0.2);
+  if(milieu.filter(t=>t.transform[4]<width*0.17 && COLONNE_RIOM.test(t.str.trim())).length<4) return 0;
+  const traverse=x=>milieu.filter(t=>t.transform[4]<x && t.transform[4]+t.width>x).length;
+  let mieux=0, score=Infinity, debut=0;
+  for(let x=Math.round(width*0.19);x<width*0.3;x++) {
+    const n=traverse(x);
+    if(n<score) { score=n; debut=x; mieux=x; }
+    else if(n===score && x===mieux+1) mieux=x;
+  }
+  return (debut+mieux)/2;
+}
+const estCourrierRiom = lu => /Guy\s+Thomas/i.test(lu) &&
+  /LETTRE\s+DE\s+LIAISON|COMPTE[- ]RENDU\s+DE\s+CONSULTATION/i.test(lu) && /Chirurgie/i.test(lu);
+
+async function pageCourrierRiom(canvas,ocr,width,height,items) {
+  const bord=colonneRiom(items,width,height);
+  if(bord) {
+    const ctx=canvas.getContext("2d");
+    ctx.setTransform(1,0,0,1,0,0);
+    ctx.fillStyle="white";
+    ctx.fillRect(0,0,Math.round(bord*canvas.width/width),canvas.height);
+  }
+  const cases=casesACocher(canvas,width,height);
+  effacerTraits(canvas);
+  const mots=await ocr.words(canvas,width,height);
+  uniformiserLignes(mots);
+  for(const c of cases) {
+    const voisin=mots.filter(t=>Math.abs(t.transform[5]-c.y)<7).sort((a,b)=>Math.abs(a.transform[4]-c.x)-Math.abs(b.transform[4]-c.x))[0];
+    mots.push({str:c.str,ligne:"case",width:c.width,height:11,transform:[11,0,0,11,c.x,voisin?.transform[5]??c.y]});
+  }
+  return mots;
+}
+
+function courrierChirurgieRiom(pages) {
+  if(!estCourrierRiom(pages[0]?.items.map(t=>t.str||"").join(" ")||"")) return null;
+  const propres=[];
+  let titre="", date="", fini=false;
+  for(const page of pages) {
+    if(fini) break;
+    const bord=colonneRiom(page.items,595,842);
+    const items=[];
+    let decalage=0;
+    for(const {y,s:brut,parts} of lignesFormulaire(page,x=>x>=bord)) {
+      let s=brut;
+      if(!titre) {
+        if(/^(?:LETTRE\s+DE\s+LIAISON|COMPTE[- ]RENDU\s+DE\s+CONSULTATION)/i.test(s)) titre=s;
+        continue;
+      }
+      if(!date) {
+        const m=s.match(/^(?:Du|Le)\s+(\d\d\/\d\d\/\d{4})$/i);
+        if(m) { date=m[1]; continue; }
+      }
+      if(/^(?:Service\s+Digestif|Décret\s+N)/i.test(s) && !date) continue;
+      if(/^En cas d['’]urgence ou de probl[èe]mes/i.test(s)) { fini=true; break; }
+      if(/traite les données personnelles recueillies/i.test(s)) break;
+      if(/^N°\s*IPP\b|INS-NIR|^\d{1,2}$/i.test(s)) continue;
+      // Seule la réponse cochée est gardée
+      if(/[☒☐]/.test(s)) {
+        if(!s.includes("☒") && /^☐/.test(s)) continue;
+        s=s.replace(/☐[^☒☐]*/g,"").replace(/☒\s*/g,"").replace(/,\s*préciser\s*:\s*$/i,"").replace(/\s+/g," ").trim();
+        if(!s) continue;
+      }
+      s=s.replace(/:\s*…\s*(?=Oui|Non)/,": ").replace(/^o\s+(?=\p{Lu})/u,"- ").replace(/^Jai\b/,"J’ai");
+      if(/^QSP\b/.test(s)) decalage+=12; // la durée vaut pour toute la liste, pas pour sa dernière ligne
+      const x=parts[0].x, fin=Math.max(...parts.map(p=>p.end));
+      items.push({str:s,width:fin-x,height:11,transform:[11,0,0,11,x,y-decalage]});
+    }
+    propres.push({items,styles:{}});
+  }
+  if(!titre) return null;
+  const {markdown}=convertPagesToMarkdown(propres,{detectTables:false,detectHeadings:false,cleanHeadersFooters:false});
+  if(markdown.length<80) return null;
+  const type=/LIAISON/i.test(titre) ? "Lettre de liaison de chirurgie" : "Consultation de chirurgie";
+  const corps=markdown
+    .replace(/^(Mode d['’]entrée(?:\s*\/\s*de sortie)?|Motif d['’]hospitalisation|Intervention|Synthèse médicale du séjour|Traitement de sortie|Suites à donner|Planification de soins|Volet médico-social|Liste des éléments remis au patient)\s*:[ \t]*/gim,"\n### $1\n\n");
+  return ("# "+type+(date ? " du "+date : "")+"\n\n"+corps).replace(/\n{3,}/g,"\n\n").trim();
+}
+
+async function pageUrgences(canvas,ocr,width,height) {
+  const traits=effacerTraits(canvas);
+  let items=await ocr.words(canvas,width,height);
+  const constantes=await casesConstantes(canvas,traits,items,ocr,width,height);
+  uniformiserLignes(items);
   // Le logo et le titre en deux colonnes gênent la reconnaissance de l'en-tête
   const entree=items.find((t,i)=>/^Date$/i.test(t.str) && /^d['’]entr[ée]e/i.test(items[i+1]?.str||""));
   if(entree) {
@@ -985,7 +1099,7 @@ async function pageUrgences(canvas,ocr,width,height) {
 
 async function readPdfPages(pdfDoc) {
   const pages = [], ocr = new LocalOcr();
-  let notice, urgences = false;
+  let notice, urgences = false, courrier = false;
   try {
     for(let i=1;i<=pdfDoc.numPages;i++) {
       const page = await pdfDoc.getPage(i);
@@ -1007,8 +1121,10 @@ async function readPdfPages(pdfDoc) {
       const lu = items.map(t=>t.str).join(" ");
       if(/constantes\s+relev[ée]es\s+aux\s+urgences/i.test(lu) || (i===1 && /Accueil\s+des\b/i.test(lu) && /\bUrgences\b/i.test(lu) && /Motif/i.test(lu))) urgences = true;
       if(urgences) items = await pageUrgences(canvas,ocr,width,height);
+      if(i===1 && estCourrierRiom(lu)) courrier = true;
+      if(courrier) items = await pageCourrierRiom(canvas,ocr,width,height,items);
       const colonne = re=>items.filter(t=>t.transform[4]<width*0.3 && re.test(t.str)).length>=3;
-      const modele = urgences ? null :
+      const modele = urgences || courrier ? null :
         /JEAN\s+PERRIN/i.test(lu) && colonne(/^(?:DEPARTEMENT|IMAGERIE|MEDECINE|NUCLEAIRE|RADIOLOGIE|SENOLOGIE|Responsable|Cadre)$/i) ? ["jeanPerrin",0.32] :
         /Gabriel\s+Montpied/i.test(lu) && /RADIOLOGIE/i.test(lu) && colonne(/^(?:Responsable|Radiologues,?|Chefs?|Médecins|Anesthésistes-Réanimateurs,?|Cadres?)$/i) ? ["montpied",0.24] : null;
       if(modele) {
@@ -1848,7 +1964,7 @@ function formatSpecial(pages,md) {
     const contenu=md.replace(/^(?:(?:#{1,6}[ \t]+)?(?:\*\*)?(?:Pathologie[ \t]*:?|Service[ \t]*:[^\n]*|Patient[ \t]*:[^\n]*)(?:\*\*)?\s*\n)+/i,"");
     return formaterPathologie("Pathologie\n"+contenu);
   }
-  return consultationLocale(pages) || courrierMontpied(pages,md) || imagerieRiom(pages);
+  return courrierChirurgieRiom(pages) || consultationLocale(pages) || courrierMontpied(pages,md) || imagerieRiom(pages);
 }
 
 function estFichePathologie(md) {
