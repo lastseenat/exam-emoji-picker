@@ -82,6 +82,7 @@ function categorize(table) {
   });
 }
 
+// Fiche avec une colonne « J0 » : rangs des colonnes d'avant l'hospitalisation (cols.hospit = true). Sinon :
 // Rangs des colonnes antérieures de plus d'un mois au dernier prélèvement du tableau (fiches et imports CyberLab).
 // En-tête sans année : la plus proche de sa voisine de droite, sans dépasser aujourd'hui (passage de décembre à janvier) ;
 // dans un import CyberLab, l'année du nom de la note. En-tête sans date (« Sortie réa ») : jamais masqué.
@@ -102,7 +103,7 @@ function colonnesAnciennes(table, path, aujourdhui = new Date()) {
     else if (n) d = le(Number(n[1]));
     else {
       const an = (voisine || aujourdhui).getFullYear();
-      d = [an - 1, an, an + 1].map(le).filter((x) => x <= aujourdhui)
+      d = [an - 1, an, an + 1].map(le).filter((x) => x <= new Date(aujourdhui.getFullYear(), aujourdhui.getMonth(), aujourdhui.getDate() + 7))
         .sort((x, y) => (voisine ? Math.abs(x - voisine) - Math.abs(y - voisine) : y - x))[0];
       voisine = d;
     }
@@ -110,6 +111,12 @@ function colonnesAnciennes(table, path, aujourdhui = new Date()) {
   }
   if (!dates.length) return cols;
   const der = new Date(Math.max(...dates.map(([, d]) => d)));
+  const j0 = dates.find(([i]) => /^J0\b/i.test(textOf(cells[i])));
+  if (j0) {
+    cols.hospit = true;
+    for (const [i, d] of dates) if (d < j0[1]) cols.add(i);
+    return cols;
+  }
   const jourMax = new Date(der.getFullYear(), der.getMonth(), 0).getDate(); // 31/03 → 28/02
   const limite = new Date(der.getFullYear(), der.getMonth() - 1, Math.min(der.getDate(), jourMax));
   for (const [i, d] of dates) if (d < limite) cols.add(i);
@@ -699,7 +706,8 @@ module.exports = class ExamFiltresPlugin extends Plugin {
       bloc.dessiner();
     });
     this.choix = new Map(); // chemin de la note -> catégorie choisie ("" = tout)
-    this.anciennes = new Set(); // notes dont les prélèvements de plus d'un mois sont affichés
+    this.anciennes = new Set(); // notes dont les prélèvements d'avant l'hospitalisation (ou de plus d'un mois) sont affichés
+    this.aImporter = new Map(); // chemin de la note -> dates anciennes des notes CyberLab absentes de la fiche
     // Examen ajouté par le bouton + (examens.js) : le filtre passe sur sa catégorie, sinon il restait sur une autre
     // et l'examen ajouté (ou la catégorie créée, ☣️ pour des hémocultures) n'apparaissait pas
     this.appliquers = new Map(); // tableau des examens -> { path, apply }
@@ -1219,10 +1227,11 @@ module.exports = class ExamFiltresPlugin extends Plugin {
       const nb = masquer(rows, vide);
       if (nb) {
         const montre = this.anciennes.has(path);
+        const hospit = colonnesAnciennes(table, path).hospit;
         const b = bar.createEl("button", {
           cls: "exam-filtre-bouton exam-filtre-anciennes",
-          text: "Plus d'un mois (" + nb + ")",
-          attr: { type: "button", title: (montre ? "Masquer" : "Afficher") + " les prélèvements de plus d'un mois" },
+          text: (hospit ? "Avant l'hospit (" : "Plus d'un mois (") + nb + ")",
+          attr: { type: "button", title: (montre ? "Masquer" : "Afficher") + (hospit ? " les prélèvements d'avant l'hospitalisation" : " les prélèvements de plus d'un mois") },
         });
         if (montre) b.addClass("is-active");
         b.addEventListener("mousedown", (e) => e.preventDefault());
@@ -1234,8 +1243,41 @@ module.exports = class ExamFiltresPlugin extends Plugin {
           apply();
         });
       }
+      const manque = premier() ? this.aImporter.get(path) || 0 : 0;
+      if (manque) {
+        const b = bar.createEl("button", {
+          cls: "exam-filtre-bouton exam-filtre-anciennes",
+          text: "Ajouter les anciennes (" + manque + ")",
+          attr: { type: "button", title: "Copier dans la fiche les biologies d'avant l'hospitalisation (notes CyberLab de À classer)" },
+        });
+        b.addEventListener("mousedown", (e) => e.preventDefault());
+        b.addEventListener("click", async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          b.disabled = true;
+          this.anciennes.add(path);
+          try {
+            const n = await MODULES.fusionbio._test.ecrireAnciennes(this.app, path);
+            this.aImporter.delete(path);
+            new Notice(n ? "Biologies anciennes ajoutées à la fiche : " + n + " date(s)" : "Aucune biologie ancienne à ajouter");
+          } catch (err) {
+            b.disabled = false;
+            new Notice("Ajout impossible : " + (err?.message || err), 6000);
+          }
+        });
+      }
       markLabelCells(table);
     };
+    // Seul le premier tableau d'examens de la note reçoit les anciennes biologies
+    const premier = () => {
+      const root = table.closest(".markdown-reading-view, .markdown-source-view, .view-content") || document;
+      return [...root.querySelectorAll("table")].find(isExamTable) === table;
+    };
+    MODULES.fusionbio._test.compterAnciennes(this.app, path).then((n) => {
+      if (this.decharge || !table.isConnected || (this.aImporter.get(path) || 0) === n) return;
+      this.aImporter.set(path, n);
+      apply();
+    }).catch((err) => console.error("[Outils hospit / filtres] Biologies anciennes :", err));
     // Un tableau caché (l'autre mode de la note, onglet en arrière-plan) mesure 0 : on attend qu'il soit affiché
     const measure = () => {
       if (!table.isConnected || !table.offsetParent || !table.getClientRects().length) return;

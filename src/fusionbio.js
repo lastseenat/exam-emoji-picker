@@ -185,6 +185,31 @@ function parseDateCol(header, fallbackYear) {
   return { key: `${y}-${pad(mo)}-${pad(d)}`, sortNum: y * 10000 + mo * 100 + d, y, mo, d };
 }
 
+// Dates des en-têtes, de droite à gauche. Sans année écrite : la plus proche de la voisine de droite, sans dépasser la
+// semaine qui vient (colonne préparée d'avance). Le 1er janvier, « 30/12 » reste ainsi au mois dernier.
+function daterColonnes(headers, aujourdhui = new Date()) {
+  const max = new Date(aujourdhui.getFullYear(), aujourdhui.getMonth(), aujourdhui.getDate() + 7);
+  const out = headers.map(() => null);
+  let voisine = null;
+  for (let i = headers.length - 1; i >= 0; i--) {
+    const an0 = (voisine || aujourdhui).getFullYear();
+    const p = parseDateCol(headers[i], an0);
+    if (!p) continue;
+    if (/\d{1,2}\/\d{1,2}\/\d{2,4}/.test(cleanText(headers[i]))) {
+      out[i] = p;
+      voisine = new Date(p.y, p.mo - 1, p.d);
+      continue;
+    }
+    const ref = voisine || aujourdhui;
+    const an = [an0 - 1, an0, an0 + 1]
+      .filter((y) => new Date(y, p.mo - 1, p.d) <= max)
+      .sort((x, y) => Math.abs(new Date(x, p.mo - 1, p.d) - ref) - Math.abs(new Date(y, p.mo - 1, p.d) - ref))[0];
+    out[i] = parseDateCol(headers[i], an);
+    voisine = new Date(an, p.mo - 1, p.d);
+  }
+  return out;
+}
+
 function estSablier(val) {
   const t = cleanText(val);
   if (!t) return false;
@@ -202,7 +227,7 @@ function normVal(val) {
   return normBasic(val).replace(/,/g, ".").replace(/\s+/g, " ").trim();
 }
 
-function parseExamTables(mdText, fallbackYear = new Date().getFullYear()) {
+function parseExamTables(mdText, aujourdhui = new Date()) {
   const nl = mdText.includes("\r\n") ? "\r\n" : "\n";
   const lines = mdText.split(/\r?\n/);
   const tables = [];
@@ -226,13 +251,14 @@ function parseExamTables(mdText, fallbackYear = new Date().getFullYear()) {
     const sepCells = sepLine ? splitMdRow(sepLine) : headers.map(() => "---");
     const bodyStart = sepLine ? startLine + 2 : startLine + 1;
 
+    const dates = daterColonnes(headers, aujourdhui);
     const dateCols = [];
     for (let col = examIdx + 1; col < headers.length; col++) {
       if (col === unitIdx) continue;
       dateCols.push({
         idx: col,
         header: headers[col],
-        date: parseDateCol(headers[col], fallbackYear),
+        date: dates[col],
       });
     }
 
@@ -358,9 +384,10 @@ function mergeCellsValue(tgtVal, srcVal) {
   return { value: tgtVal, action: "conflict" };
 }
 
-function computeMerge(targetMd, targetTableIdx, sourceMd, sourceTableIdx = 0, fallbackYear = new Date().getFullYear()) {
-  const targetTables = parseExamTables(targetMd, fallbackYear);
-  const sourceTables = parseExamTables(sourceMd, fallbackYear);
+function computeMerge(targetMd, targetTableIdx, sourceMd, sourceTableIdx = 0, aujourdhui = new Date()) {
+  const fallbackYear = aujourdhui.getFullYear();
+  const targetTables = parseExamTables(targetMd, aujourdhui);
+  const sourceTables = parseExamTables(sourceMd, aujourdhui);
   const tgt = targetTables[targetTableIdx];
   const src = sourceTables[sourceTableIdx];
   if (!tgt) throw new Error("Tableau de biologie cible introuvable");
@@ -498,7 +525,7 @@ function computeMerge(targetMd, targetTableIdx, sourceMd, sourceTableIdx = 0, fa
 
     // Nouvelle ligne d'examen : insérer à la fin de sa catégorie (même émoji)
     const cells = new Array(headers.length).fill("");
-    const emoji = sRow.cat || "";
+    const emoji = (sRow.cat || "").replace(/^☣$/, "☣️");
     // Sans colonne Unité dans la fiche, l'anti-Xa garde son unité dans son nom
     const nom = tgt.unitIdx < 0 && sRow.unit && /^antixa::/.test(sRow.key) && !sRow.name.includes("(") ? `${sRow.name} (${sRow.unit})` : sRow.name;
     let lastSameCat = -1;
@@ -559,6 +586,71 @@ function computeMerge(targetMd, targetTableIdx, sourceMd, sourceTableIdx = 0, fa
     mergedText: outLines.join(tgt.nl),
     stats,
   };
+}
+
+// Biologies d'avant l'hospitalisation : seules les colonnes des notes CyberLab antérieures à « J0 » (sinon à la première
+// date de la fiche) entrent dans la fiche. sources : textes des notes. Renvoie { texte, dates } (dates = colonnes ajoutées)
+const SANS_INTERET_RE = /^(temps de quick|basophiles)$/;
+function importerAnciennes(cibleMd, sources, aujourdhui = new Date()) {
+  const cible = parseExamTables(cibleMd, aujourdhui)[0];
+  if (!cible) return { texte: cibleMd, dates: 0 };
+  const entree = cible.dateCols.find((c) => c.date && /^J0\b/i.test(cleanText(c.header)));
+  const nums = cible.dateCols.filter((c) => c.date).map((c) => c.date.sortNum);
+  const limite = entree ? entree.date.sortNum : nums.length ? Math.min(...nums) : 0;
+  let texte = cibleMd;
+  let dates = 0;
+  for (const source of sources) {
+    parseExamTables(source, aujourdhui).forEach((t) => {
+      const cles = new Set(parseExamTables(texte, aujourdhui)[0].rows.map((r) => r.key));
+      const rows = t.rows.filter((r) => r.key && (cles.has(r.key) || !SANS_INTERET_RE.test(normBasic(r.name))));
+      const cols = t.dateCols.filter((c) => c.date && c.date.sortNum < limite && rows.some((r) => !estVide(r.cells[c.idx])));
+      if (!cols.length) return;
+      const pad = (n) => String(n).padStart(2, "0");
+      const ligne = (cells) => "| " + cells.join(" | ") + " |";
+      const md = [
+        ligne(["Examen", "Unité", ...cols.map(({ date: d }) => pad(d.d) + "/" + pad(d.mo) + "/" + d.y)]),
+        ligne(["---", "---", ...cols.map(() => "---")]),
+        ...rows.filter((r) => cols.some((c) => !estVide(r.cells[c.idx]))).map((r) => ligne([(r.cat ? r.cat + " " : "") + r.name, r.unit, ...cols.map((c) => r.cells[c.idx] || "")])),
+      ].join("\n");
+      const m = computeMerge(texte, 0, md, 0, aujourdhui);
+      if (!m.stats.addedCols.length && !m.stats.addedValues && !m.stats.replacedHourglasses) return;
+      texte = m.mergedText;
+      dates += m.stats.addedCols.length || 1;
+    });
+  }
+  return { texte, dates };
+}
+
+// Notes CyberLab rangées dans « À classer/<nom de la fiche>/ »
+function notesCyberLab(app, path) {
+  const nom = path.replace(/^.*\//, "").replace(/\.md$/, "");
+  if (path.startsWith("À classer/")) return [];
+  return app.vault
+    .getMarkdownFiles()
+    .filter((f) => /^cyberlab\b/i.test(f.basename) && f.path.normalize("NFC").startsWith(("À classer/" + nom + "/").normalize("NFC")))
+    .sort((a, b) => a.basename.localeCompare(b.basename));
+}
+
+// Nombre de dates anciennes encore absentes de la fiche
+async function compterAnciennes(app, path) {
+  const notes = notesCyberLab(app, path);
+  const file = app.vault.getAbstractFileByPath(path);
+  if (!notes.length || !(file instanceof TFile)) return 0;
+  const sources = await Promise.all(notes.map((f) => app.vault.cachedRead(f)));
+  return importerAnciennes(await app.vault.cachedRead(file), sources).dates;
+}
+
+async function ecrireAnciennes(app, path) {
+  const file = app.vault.getAbstractFileByPath(path);
+  if (!(file instanceof TFile)) return 0;
+  const sources = await Promise.all(notesCyberLab(app, path).map((f) => app.vault.read(f)));
+  let dates = 0;
+  await app.vault.process(file, (cur) => {
+    const r = importerAnciennes(cur, sources);
+    dates = r.dates;
+    return r.texte;
+  });
+  return dates;
 }
 
 class SourceBioSuggestModal extends SuggestModal {
@@ -777,6 +869,10 @@ class FusionBioPlugin extends Plugin {
 }
 
 FusionBioPlugin._test = {
+  daterColonnes,
+  importerAnciennes,
+  compterAnciennes,
+  ecrireAnciennes,
   cleExamen,
   parseDateCol,
   estSablier,
